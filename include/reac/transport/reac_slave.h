@@ -289,10 +289,42 @@ void reac_slave_apply_input_gain(float *const planar[], int nch, int ns,
 struct reac_slave_decision reac_slave_step_rx(struct reac_slave *s,
                                               const struct reac_ctrl_parsed *rx);
 
+/* PURE: reac_slave_step_rx with the received frame's bytes beside its parse — the
+ * entry the engine's RX loop uses, because some of what a box must do on a frame
+ * is in bytes the parse does not keep. Pre: s, rx non-NULL; `frame`/`len` are the
+ * bytes `rx` was parsed from. Post: the same FSM step reac_slave_step_rx takes. */
+struct reac_slave_decision reac_slave_step_rx_frame(struct reac_slave *s,
+                                                    const struct reac_ctrl_parsed *rx,
+                                                    const uint8_t *frame, size_t len);
+
 /* PURE: a tick WITHOUT a received frame (PHY event or a self-clocked gap). Used to
  * drive FLOOD re-emit + the TX-mute dwell + the established peer-gone countdown
  * when the master frame interval is the clock but no parsed frame is supplied. */
 struct reac_slave_decision reac_slave_step_tick(struct reac_slave *s);
+
+/* WHAT ONE UNICAST SLOT CARRIES. A decision says a slot is a cold-connect slot,
+ * an audio slot or a heartbeat slot; which FRAME goes in it is this, decided
+ * purely so the whole choreography replays offline (tests/test_slave_identity_reply.c).
+ * NONE: no unicast desk slot (nothing to emit, the broadcast flood, or the
+ * box-master path, which keeps its own order). */
+enum reac_slave_slot_kind {
+	REAC_SLAVE_SLOT_NONE = 0,
+	REAC_SLAVE_SLOT_AUDIO,     /* unicast upstream FILLER over our inputs */
+	REAC_SLAVE_SLOT_BOX_HB,    /* the box heartbeat cdea 01 03 0001 81       */
+	REAC_SLAVE_SLOT_BLOCK,     /* the control block `block` names           */
+};
+struct reac_slave_slot {
+	enum reac_slave_slot_kind kind;
+	enum reac_box_block block;  /* valid when kind == REAC_SLAVE_SLOT_BLOCK */
+};
+
+/* PURE: pick the frame for the slot decision `d` and advance the per-slot state
+ * it consumes (the join grid's escalation phase). Pre: s and d non-NULL (NULL
+ * answers NONE). Post: kind == NONE exactly when d->emit is neither COLDCONNECT nor
+ * UPSTREAM_AUDIO, or s is on the box-master path. Call it ONCE per emitted slot —
+ * the engine does, right before it builds the frame. */
+struct reac_slave_slot reac_slave_pick_slot(struct reac_slave *s,
+                                            const struct reac_slave_decision *d);
 
 /* PURE: a PHY transition (link up / down). present=1 -> PHY up (begin flooding);
  * present=0 -> PHY down (drop, stop). */
