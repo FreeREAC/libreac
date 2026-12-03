@@ -272,14 +272,18 @@ const char *reac_rival_refusal(enum reac_rival_kind k)
 const char *reac_segment_refusal(enum reac_rival_kind rival, int probing,
                                  int box_present, uint64_t joins)
 {
-	const char *r = reac_rival_refusal(rival);
-	if (strcmp(r, "none") != 0)
-		return r;                    /* a rival is why nothing else can happen */
-	/* Heard but never joining. A box cold-connects only on LINK-UP, so this does not
-	 * resolve by waiting — the operator has to bounce the box's link, and has to be told. */
-	if (probing && box_present && joins == 0)
-		return "box-present-not-joining";
-	return "none";
+	/* A RIVAL IS THE ONLY REFUSAL. `box-present-not-joining` is retired (spec
+	 * 2026-08-20-reac-master-arbitration §6 Q4): it said a box heard while we probe
+	 * cold-connects only on link-up, so the operator must bounce its link. Measured
+	 * false at a desk (desk-arrival-q4-2026-09-14) and at our own master (a rig,
+	 * 2026-12-03: a linked, silent S-4000S enrolled twice on our completed scene push,
+	 * no cable touched). A heard box not yet joined is a master still probing, and the
+	 * push is what ends it. `probing`, `box_present` and `joins` stay in the signature
+	 * so no caller changes; they no longer decide anything. */
+	(void)probing;
+	(void)box_present;
+	(void)joins;
+	return reac_rival_refusal(rival);
 }
 
 
