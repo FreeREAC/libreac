@@ -55,13 +55,15 @@ define Build/Compile
 	$(TARGET_CC) $(TARGET_CFLAGS) -std=c11 -fPIC -I$(PKG_BUILD_DIR) -c $(PKG_BUILD_DIR)/reac_packet_socket.c -o $(PKG_BUILD_DIR)/reac_packet_socket.o
 	$(TARGET_CC) $(TARGET_CFLAGS) -std=c11 -fPIC -I$(PKG_BUILD_DIR) -c $(PKG_BUILD_DIR)/reac_capture.c -o $(PKG_BUILD_DIR)/reac_capture.o
 	$(TARGET_CC) $(TARGET_CFLAGS) -std=c11 -fPIC -I$(PKG_BUILD_DIR) -c $(PKG_BUILD_DIR)/pcap_source.c -o $(PKG_BUILD_DIR)/pcap_source.o
-	$(TARGET_CC) $(TARGET_LDFLAGS) -shared -Wl,-soname,libreac.so.$(PKG_VERSION) \
+	# The soname is 1, LIBREAC_SOVERSION (spec 2026-12-03-soname-1); the file keeps the version.
+	$(TARGET_CC) $(TARGET_LDFLAGS) -shared -Wl,-soname,libreac.so.1 \
 		-o $(PKG_BUILD_DIR)/libreac.so.$(PKG_VERSION) \
 		$(PKG_BUILD_DIR)/reac.o $(PKG_BUILD_DIR)/reac_decode.o \
 		$(PKG_BUILD_DIR)/reac_upstream.o $(PKG_BUILD_DIR)/reac_encode.o \
 		$(PKG_BUILD_DIR)/reac_packet_socket.o \
 		$(PKG_BUILD_DIR)/reac_capture.o $(PKG_BUILD_DIR)/pcap_source.o -lm
-	ln -sf libreac.so.$(PKG_VERSION) $(PKG_BUILD_DIR)/libreac.so
+	ln -sf libreac.so.$(PKG_VERSION) $(PKG_BUILD_DIR)/libreac.so.1
+	ln -sf libreac.so.1 $(PKG_BUILD_DIR)/libreac.so
 endef
 
 # headers + lib into the SDK staging dir, so dependent packages can build against it
@@ -75,7 +77,7 @@ endef
 # runtime shared object on the device
 define Package/libreac/install
 	$(INSTALL_DIR) $(1)/usr/lib
-	$(CP) $(PKG_BUILD_DIR)/libreac.so.$(PKG_VERSION) $(1)/usr/lib/
+	$(CP) $(PKG_BUILD_DIR)/libreac.so.$(PKG_VERSION) $(PKG_BUILD_DIR)/libreac.so.1 $(1)/usr/lib/
 endef
 
 $(eval $(call BuildPackage,libreac))

@@ -87,6 +87,21 @@ jobs:
           diff -u expected.txt files.txt
           rpm -qp --requires "$rpm" | tee requires.txt
           ! grep -q '^libreac' requires.txt
+      # The soname of both libraries is 1 (spec 2026-12-03-soname-1): what rpm generates every consumer's
+      # requires from, read off the built packages, and the .so.1 links they ship.
+      - name: libreac and libreac-transport provide soname 1 and ship its links
+        run: |
+          set -euo pipefail
+          lib=$(ls ~/rpmbuild/RPMS/*/libreac-[0-9]*.rpm) tr=$(ls ~/rpmbuild/RPMS/*/libreac-transport-[0-9]*.rpm)
+          rpm -qp --provides "$lib" | tee lib-provides.txt
+          grep -qx 'libreac.so.1()(64bit)' lib-provides.txt
+          if grep -E '^libreac\.so\.[0-9]+\.' lib-provides.txt; then echo 'a versioned soname is provided'; exit 1; fi
+          rpm -qp --provides "$tr" | tee tr-provides.txt
+          grep -qx 'libreac-transport.so.1()(64bit)' tr-provides.txt
+          rpm -qp --requires "$tr" | tee tr-requires.txt
+          grep -qx 'libreac.so.1()(64bit)' tr-requires.txt
+          rpm -qlp "$lib" | grep -qx '/usr/lib64/libreac.so.1'
+          rpm -qlp "$tr" | grep -qx '/usr/lib64/libreac-transport.so.1'
 
   fuzz:
     runs-on: ubuntu-latest

@@ -1,3 +1,11 @@
+libreac (1.12.3) unstable; urgency=medium
+
+  * The soname of both libraries is 1 again (libreac.so.1, libreac-transport.so.1),
+    so a release no longer breaks the programs built against the one before; the
+    packages are libreac1 and libreac-transport1. No code changes.
+
+ -- Pau Aliagas <linuxnow@gmail.com>  Thu, 03 Dec 2026 12:00:00 +0100
+
 libreac (1.12.2) unstable; urgency=medium
 
   * Release 1.12.2: 1.12.1 was served in the quick set only (fc45 x86_64 rpm, trixie arm64 deb); this release is the same

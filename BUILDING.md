@@ -54,18 +54,20 @@ One source builds two libraries, `libreac` and `libreac-transport`, as four bina
 
 | | Fedora | Debian |
 | --- | --- | --- |
-| libreac | `libreac`, `libreac-devel` | `libreac1.12.2`, `libreac-dev` |
-| libreac-transport | `libreac-transport`, `libreac-transport-devel` | `libreac-transport1.12.2`, `libreac-transport-dev` |
+| libreac | `libreac`, `libreac-devel` | `libreac1`, `libreac-dev` |
+| libreac-transport | `libreac-transport`, `libreac-transport-devel` | `libreac-transport1`, `libreac-transport-dev` |
 
 `packaging/libreac.spec` and `debian/` describe them; both build the shared objects from every
 `src/*.c` and `transport/src/*.c` and run `make test`. The pkg-config files are the templates
 `packaging/*.pc.in`. `openwrt/libreac/Makefile` is the OpenWrt package.
 
-The version is defined once, in `include/reac/reac.h`, and it is the soname of both libraries
-(`libreac.so.<version>`, `libreac-transport.so.<version>`): every release has its own, and the
-packages named after it (`libreac<version>`, `libreac-transport<version>`, with their `.install`
-files under `debian/`) tie a program to the libreac it was built against.
-`tests/conformance-packaging.sh` (part of `make test`) refuses a spec or `debian/` that disagrees.
+The version and the soname are defined once, in `include/reac/reac.h`. The soname of both
+libraries is 1 (`LIBREAC_SOVERSION`; `libreac.so.1`, `libreac-transport.so.1`) and does not move
+with a release (spec 2026-12-03-soname-1); the real files keep the full version, and the
+Debian library packages are named after the soname (`libreac1`, `libreac-transport1`, with their
+`.install` files under `debian/`). A consumer floors the release it needs by version.
+`tests/conformance-packaging.sh` (part of `make test`) refuses a spec or `debian/` that disagrees,
+and `tests/conformance-soname.sh` reads the SONAME of the objects a package build ships.
 
 ### Releasing
 

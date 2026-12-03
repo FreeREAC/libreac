@@ -5,8 +5,8 @@
 # NO BACKWARD-COMPATIBILITY MECHANISM IS KEPT. Every arm names something that existed only so
 # an older program, file or caller kept working, and that is gone:
 #   1  the ABI promise: LIBREAC_ABI, the layout table and its test and generator, the version
-#      ranges that served it, the Python binding's any-version fallback. The soname is the
-#      release version, so rpm and dpkg tie each consumer to the libreac it was built against;
+#      ranges that served it, the Python binding's any-version fallback. The soname is 1 for good
+#      (owner ruling 2026-12-03), and a consumer floors the release it needs by version;
 #   2  the append-only enum rule in the headers;
 #   3  reac_decode_plain_le, the audio decoder as it was before 0.5.0;
 #   4  reac_ctrl_build_config_announce, the box named by its channel count;
@@ -45,12 +45,14 @@ done
 h=$(hits '^#define LIBREAC_ABI|LIBREAC_ABI \)|test_abi_layout|gen-abi-layout') && say "row 1: the ABI promise is still referenced: $(echo "$h" | head -3)"
 h=$(hits 'with pkgconfig\(libreac\) < 2|libreac-dev \(<< 2') && say "row 1: a version range that served the ABI promise remains: $(echo "$h" | head -3)"
 grep -q 'find_library' python/libreac/__init__.py && say "row 1: the Python binding still falls back to any libreac found by name"
-# the soname is the release: it carries the version in every packaging copy
-grep -q -- '-soname,libreac.so.%{version}' packaging/libreac.spec || say "row 1: the spec's soname is not the release version"
-grep -q -- '-soname,libreac-transport.so.%{version}' packaging/libreac.spec || say "row 1: the spec's transport soname is not the release version"
-grep -qE '^%global (abi|tabi)' packaging/libreac.spec && say "row 1: the spec still carries a hand-kept soname number"
-grep -q '^TABI' debian/rules && say "row 1: debian/rules still carries a hand-kept soname number"
-grep -q 'PKG_ABI' openwrt/libreac/Makefile && say "row 1: the OpenWrt recipe still reads a hand-kept soname number"
+# the soname is 1, LIBREAC_SOVERSION, never the release and never an ABI counter
+# (tests/conformance-packaging.sh holds every copy to it)
+grep -q -- '-soname,libreac.so.%{sover} ' packaging/libreac.spec || say "row 1: the spec's soname is not libreac.so.%{sover}"
+grep -q -- '-soname,libreac-transport.so.%{sover} ' packaging/libreac.spec || say "row 1: the spec's transport soname is not libreac-transport.so.%{sover}"
+grep -qE '^%global (abi|tabi)' packaging/libreac.spec && say "row 1: the spec still carries an ABI soname counter"
+grep -q '^TABI' debian/rules && say "row 1: debian/rules still carries an ABI soname counter"
+grep -q 'PKG_ABI' openwrt/libreac/Makefile && say "row 1: the OpenWrt recipe still reads an ABI soname counter"
+grep -q -- '-soname,libreac.so.1 ' openwrt/libreac/Makefile || say "row 1: the OpenWrt recipe's soname is not libreac.so.1"
 
 # 2
 h=$(grep -rnE 'APPEND ONLY|appended, never|APPENDED|appended so every|appended rather than placed' include | grep -v '^include/reac/reac.h') \

@@ -7,10 +7,15 @@ Standards-Version: 4.6.2
 Homepage: https://github.com/FreeREAC/libreac
 Rules-Requires-Root: no
 
-Package: libreac1.12.2
+Package: libreac1
 Architecture: any
 Multi-Arch: same
 Depends: ${shlibs:Depends}, ${misc:Depends}
+# The soname is 1 for good (spec 2026-12-03-soname-1); for one release this package
+# takes over from the names the version-keyed sonames carried. No Provides: a program linked
+# against libreac.so.7 or libreac.so.1.12.x would be kept on a file nothing ships any more.
+Replaces: libreac6, libreac7, libreac1.12.0, libreac1.12.1, libreac1.12.2
+Breaks: libreac6, libreac7, libreac1.12.0, libreac1.12.1, libreac1.12.2
 Description: Roland REAC protocol library
  libreac speaks Roland REAC, the protocol between Roland digital consoles and
  their stageboxes, so a Linux machine can sit on a REAC network as an equal:
@@ -26,15 +31,17 @@ Package: libreac-dev
 Section: libdevel
 Architecture: any
 Multi-Arch: same
-Depends: libreac1.12.2 (= ${binary:Version}), ${misc:Depends}
+Depends: libreac1 (= ${binary:Version}), ${misc:Depends}
 Description: Roland REAC protocol library, development files
  Headers and the pkg-config file for building programs against libreac, such
  as a REAC endpoint for a sound server.
 
-Package: libreac-transport1.12.2
+Package: libreac-transport1
 Architecture: any
 Multi-Arch: same
-Depends: ${shlibs:Depends}, ${misc:Depends}
+Depends: libreac1 (= ${binary:Version}), ${shlibs:Depends}, ${misc:Depends}
+Replaces: libreac-transport7, libreac-transport1.12.0, libreac-transport1.12.1, libreac-transport1.12.2
+Breaks: libreac-transport7, libreac-transport1.12.0, libreac-transport1.12.1, libreac-transport1.12.2
 Description: Roland REAC transport layer
  libreac-transport carries the REAC protocol of libreac over the network:
  AF_PACKET frame receive and send over a lock-free ring, a real-time cadence
@@ -49,7 +56,7 @@ Package: libreac-transport-dev
 Section: libdevel
 Architecture: any
 Multi-Arch: same
-Depends: libreac-transport1.12.2 (= ${binary:Version}), libreac-dev (= ${binary:Version}), ${misc:Depends}
+Depends: libreac-transport1 (= ${binary:Version}), libreac-dev (= ${binary:Version}), ${misc:Depends}
 Description: Roland REAC transport layer, development files
  Headers and the pkg-config file for building programs against libreac-
  transport.

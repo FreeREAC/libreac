@@ -13,16 +13,16 @@ pure functions over buffers, with a pkg-config file and an RPM. ctypes needs no
 build step and cannot drift out of step with the installed library, because it IS
 the installed library. An extension module would need rebuilding on every bump.
 
-Load by the soname of THIS release (`libreac.so.<version>`, the soname is the version),
-never by the versioned filename of another one and never by whatever libreac the dynamic
-linker finds first: this binding is the same release as the library it loads.
+Load by the soname, `libreac.so.1` (LIBREAC_SOVERSION, the same for every release: owner
+ruling 2026-12-03), never by a versioned filename and never by whatever libreac the dynamic
+linker finds first by name. The package that ships this binding requires its own release.
 """
 
 import ctypes
 
-# The release this binding belongs to, and so the soname it loads.
-# tests/conformance-python-soname.sh refuses a value that is not LIBREAC_VERSION.
-_SONAME = "libreac.so.1.12.2"
+# The soname it loads. tests/conformance-python-soname.sh refuses a value that is not
+# libreac.so.<LIBREAC_SOVERSION>.
+_SONAME = "libreac.so.1"
 
 
 def _load():
