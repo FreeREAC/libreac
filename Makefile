@@ -450,7 +450,14 @@ transport: libreac-transport.a
 # 802.1Q tag). Absent, the test prints CORPUS ARM NOT RUN rather than passing quietly.
 REAC_TAP_CAPTURE ?=
 
-test-transport: tests/test_frame_ring_init.c tests/test_tap.c tests/test_rx_twin.c tests/test_rx_spoof.c tests/test_peer_binding.c tests/test_topo_hears_vlans.c tests/test_etf_qdisc_stats.c tests/test_etf_qdisc_offload.c tests/test_ifscan_physical.c tests/test_rx_ppm_seq.c tests/test_pacer_clock_ppm.c tests/netns_veth.h libreac-transport.a libreac.a
+test-transport: tests/test_slave_identity_reply.c tests/slave_identity_golden.inc tests/test_frame_ring_init.c tests/test_tap.c tests/test_rx_twin.c tests/test_rx_spoof.c tests/test_peer_binding.c tests/test_topo_hears_vlans.c tests/test_etf_qdisc_stats.c tests/test_etf_qdisc_offload.c tests/test_ifscan_physical.c tests/test_rx_ppm_seq.c tests/test_pacer_clock_ppm.c tests/netns_veth.h libreac-transport.a libreac.a
+	# THE SLAVE ANSWERS THE DESK'S IDENTITY POLL INSIDE THE BOX'S OWN BOUND (W5 on OHRCA).
+	# Replayed from an M-5000 courting our slave and the same desk courting a real S-1608:
+	# every identity RQ1 the box holds an answer for is answered within the real box's
+	# slowest reply, on every phase of the join grid.
+	$(CC) $(CFLAGS) -D_GNU_SOURCE -Itests $(INC) tests/test_slave_identity_reply.c \
+	    libreac-transport.a libreac.a -lm -lpthread -o test_slave_identity_reply
+	$(RUN_TEST) ./test_slave_identity_reply
 	# THE FRAME RING REFUSES A REQUEST IT CANNOT HOLD (a rounding overflow was a 0-slot ring).
 	$(CC) $(CFLAGS) -D_GNU_SOURCE $(INC) tests/test_frame_ring_init.c libreac-transport.a libreac.a -lm -lpthread -o test_frame_ring_init
 	$(RUN_TEST) ./test_frame_ring_init
@@ -726,7 +733,7 @@ peer-replay-selftest:
 
 clean:
 	rm -f $(OBJS) $(OBJS:.o=.d) libreac.a test_reac test_capture test_braid test_upstream test_encode test_braid_width test_decode test_ports test_grant_width test_headamp_replay test_box_0832 test_ctrl test_link test_facts test_identity test_box_facts test_master_carriers test_master_capture test_wire_invariants test_reac_knock test_reac_tapwait test_reac_etf test_reac_etf_qdisc test_reac_etf_hwstamp test_sniffer_binds_first test_cfg test_boxreg test_box_width test_desk_or_box test_rx_ppm test_hold test_hunt_one_frame test_rate_detect test_clock test_identity_cksum test_code etf_probe topo_bind_probe corpus_check $(WIRE_TOOLS)
-	rm -f $(TRANSPORT_OBJS) $(TRANSPORT_OBJS:.o=.d) libreac-transport.a test_tap test_rx_twin test_rx_spoof test_peer_binding test_topo_hears_vlans test_etf_qdisc_stats test_etf_qdisc_offload test_ifscan_physical test_rx_ppm_seq test_pacer_clock_ppm
+	rm -f $(TRANSPORT_OBJS) $(TRANSPORT_OBJS:.o=.d) libreac-transport.a test_tap test_slave_identity_reply test_rx_twin test_rx_spoof test_peer_binding test_topo_hears_vlans test_etf_qdisc_stats test_etf_qdisc_offload test_ifscan_physical test_rx_ppm_seq test_pacer_clock_ppm
 	rm -rf $(BUILD_DIR) transport/*.o transport/*.d
 
 .PHONY: all test test-transport conformance corpus wire-tools clean transport \

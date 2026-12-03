@@ -53,6 +53,7 @@ topo_bind_probe
 test_no_getenv_conformance
 test_rx_twin
 test_rx_spoof
+test_slave_identity_reply
 test_peer_binding
 test_sniffer_binds_first
 test_reac_knock
