@@ -7,10 +7,12 @@ MULTIARCH = $(shell dpkg-architecture -qDEB_HOST_MULTIARCH)
 LIBDIR = usr/lib/$(MULTIARCH)
 TMP = $(CURDIR)/debian/tmp
 
-# The version lives in include/reac/reac.h and nowhere else, and it is the soname of both
-# libraries; it also names the libreac<version> and libreac-transport<version> packages and
-# their .install files, which tests/conformance-packaging.sh checks.
+# The version and the soname live in include/reac/reac.h and nowhere else. The soname of both
+# libraries is LIBREAC_SOVERSION, 1 (owner ruling 2026-12-03, spec 2026-12-03-soname-1);
+# it names the libreac1 and libreac-transport1 packages and their .install files, which
+# tests/conformance-packaging.sh checks. The real files keep the full version.
 VERSION = $(shell awk '/^\#define LIBREAC_VERSION_(MAJOR|MINOR|PATCH)/ { v = v (v == "" ? "" : ".") $$3 } END { print v }' include/reac/reac.h)
+SOVERSION = $(shell awk '/^\#define LIBREAC_SOVERSION / { print $$3 }' include/reac/reac.h)
 
 %:
 	dh $@
@@ -21,7 +23,7 @@ override_dh_auto_build:
 	for f in src/*.c; do \
 	  $(CC) $(CPPFLAGS) $(CFLAGS) -fPIC -Iinclude -c $$f -o $$(basename $$f .c).o || exit 1; \
 	done
-	$(CC) $(LDFLAGS) -shared -Wl,-soname,libreac.so.$(VERSION) -Wl,--no-undefined \
+	$(CC) $(LDFLAGS) -shared -Wl,-soname,libreac.so.$(SOVERSION) -Wl,--no-undefined \
 	  -o libreac.so.$(VERSION) *.o -lm
 	ln -sf libreac.so.$(VERSION) libreac.so
 	mkdir -p transport-obj
@@ -29,15 +31,17 @@ override_dh_auto_build:
 	  $(CC) $(CPPFLAGS) $(CFLAGS) -fPIC -D_GNU_SOURCE -Iinclude -Itransport/src \
 	    -c $$f -o transport-obj/$$(basename $$f .c).o || exit 1; \
 	done
-	$(CC) $(LDFLAGS) -shared -Wl,-soname,libreac-transport.so.$(VERSION) -Wl,--no-undefined \
+	$(CC) $(LDFLAGS) -shared -Wl,-soname,libreac-transport.so.$(SOVERSION) -Wl,--no-undefined \
 	  -o libreac-transport.so.$(VERSION) transport-obj/*.o -L. -lreac -lm -lpthread
 	$(CC) $(CPPFLAGS) $(CFLAGS) -D_GNU_SOURCE -Iinclude tools/fake_box.c $$(ls *.o) $(LDFLAGS) -lm -o fake_box
 
 override_dh_auto_install:
 	install -Dm0755 libreac.so.$(VERSION) $(TMP)/$(LIBDIR)/libreac.so.$(VERSION)
-	ln -s libreac.so.$(VERSION) $(TMP)/$(LIBDIR)/libreac.so
+	ln -s libreac.so.$(VERSION) $(TMP)/$(LIBDIR)/libreac.so.$(SOVERSION)
+	ln -s libreac.so.$(SOVERSION) $(TMP)/$(LIBDIR)/libreac.so
 	install -Dm0755 libreac-transport.so.$(VERSION) $(TMP)/$(LIBDIR)/libreac-transport.so.$(VERSION)
-	ln -s libreac-transport.so.$(VERSION) $(TMP)/$(LIBDIR)/libreac-transport.so
+	ln -s libreac-transport.so.$(VERSION) $(TMP)/$(LIBDIR)/libreac-transport.so.$(SOVERSION)
+	ln -s libreac-transport.so.$(SOVERSION) $(TMP)/$(LIBDIR)/libreac-transport.so
 	for h in include/reac/*.h include/reac/transport/*.h; do \
 	  install -Dm0644 $$h $(TMP)/usr/$${h}; \
 	done
@@ -48,9 +52,10 @@ override_dh_auto_install:
 	sed -e 's|@LIB@|lib/$(MULTIARCH)|' -e 's|@VERSION@|$(VERSION)|' packaging/libreac-transport.pc.in \
 	  > $(TMP)/$(LIBDIR)/pkgconfig/libreac-transport.pc
 
-# libreac's own suite, against the objects built above (the Makefile finds them up to date).
+# libreac's own suite, against the objects built above (the Makefile finds them up to date);
+# tests/conformance-soname.sh reads the SONAME of the shared objects built above with readelf.
 override_dh_auto_test:
-	$(MAKE) test
+	LIBREAC_SHARED_DIR=$(CURDIR) $(MAKE) test
 
 override_dh_auto_clean:
 	dh_auto_clean

@@ -3,11 +3,13 @@
 # carry it, from one source and one version. Two libraries, four binary packages.
 Name:           libreac
 Version:        1.12.2
-# THE SONAME IS THE VERSION (libreac.so.%{version}, libreac-transport.so.%{version}). rpm
-# generates this package's `provides` and every consumer's runtime `requires` from it, so each
-# release has its own and a program built against one libreac cannot be installed beside
-# another. No number to bump by hand: tests/conformance-packaging.sh refuses a copy of the
-# soname that is not the version, in `make test`, before a package is built.
+# THE SONAME OF BOTH LIBRARIES IS 1 (owner ruling 2026-12-03, spec 2026-12-03-soname-1):
+# libreac.so.1 and libreac-transport.so.1, the real files keeping the full version. rpm generates
+# this package's `provides` and every consumer's runtime `requires` from it, so a consumer built
+# against one release installs beside the next; it floors the release it needs by version.
+# LIBREAC_SOVERSION in include/reac/reac.h is the one definition: tests/conformance-packaging.sh
+# holds sover to it, and tests/conformance-soname.sh reads the built objects in %%check.
+%global sover 1
 Release:        1%{?dist}
 Summary:        Roland REAC wire-format core (validate, counter, 24-bit decode/encode, capture)
 
@@ -43,6 +45,9 @@ Headers and pkg-config for building against libreac.
 
 %package -n libreac-transport
 Summary:        The REAC transport layer: sockets, pacer, RT threads, VLAN scan (userspace backend)
+# The libreac of this very build: the two ship from one source, and the soname (1 for both) no
+# longer tells one release from another.
+Requires:       %{name}%{?_isa} = %{version}-%{release}
 
 %description -n libreac-transport
 libreac-transport is the REAC transport layer: AF_PACKET frame RX/TX over a lock-free
@@ -93,7 +98,7 @@ done
 # (`/usr/lib64/libreac.so: undefined reference`, nine reac-pw targets, in its %%build).
 # A shared object is allowed unresolved symbols by default; this refuses them, here,
 # where the missing file is.
-cc %{build_ldflags} -shared -Wl,-soname,libreac.so.%{version} -Wl,--no-undefined \
+cc %{build_ldflags} -shared -Wl,-soname,libreac.so.%{sover} -Wl,--no-undefined \
   -o libreac.so.%{version} *.o -lm
 
 # libreac-transport: a second, parallel object family in its own directory, never folded into the
@@ -107,7 +112,7 @@ for f in transport/src/*.c; do
 done
 # --no-undefined is the same gate as above: a symbol the transport calls into libreac that libreac
 # lacks fails here, at package build, not at a consumer's exec.
-cc %{build_ldflags} -shared -Wl,-soname,libreac-transport.so.%{version} -Wl,--no-undefined \
+cc %{build_ldflags} -shared -Wl,-soname,libreac-transport.so.%{sover} -Wl,--no-undefined \
   -o libreac-transport.so.%{version} transport-obj/*.o -L. -lreac -lm -lpthread
 
 # fake_box links the objects of libreac itself, not the shared library, so the package that carries it needs nothing
@@ -115,7 +120,8 @@ cc %{optflags} -D_GNU_SOURCE -Iinclude tools/fake_box.c $(ls *.o) %{build_ldflag
 
 %install
 install -Dm0755 libreac.so.%{version} %{buildroot}%{_libdir}/libreac.so.%{version}
-ln -s libreac.so.%{version} %{buildroot}%{_libdir}/libreac.so
+ln -s libreac.so.%{version} %{buildroot}%{_libdir}/libreac.so.%{sover}
+ln -s libreac.so.%{sover} %{buildroot}%{_libdir}/libreac.so
 # Same rule as %%build: every public header, derived. reac_ctrlblk.h and
 # reac_ports.h were missing from the old hand-kept list.
 for h in include/reac/*.h; do
@@ -128,7 +134,8 @@ sed -e 's|@LIB@|%{_lib}|' -e 's|@VERSION@|%{version}|' packaging/libreac.pc.in \
 
 # libreac-transport
 install -Dm0755 libreac-transport.so.%{version} %{buildroot}%{_libdir}/libreac-transport.so.%{version}
-ln -s libreac-transport.so.%{version} %{buildroot}%{_libdir}/libreac-transport.so
+ln -s libreac-transport.so.%{version} %{buildroot}%{_libdir}/libreac-transport.so.%{sover}
+ln -s libreac-transport.so.%{sover} %{buildroot}%{_libdir}/libreac-transport.so
 for h in include/reac/transport/*.h; do
   install -Dm0644 "$h" %{buildroot}%{_includedir}/reac/transport/"$(basename "$h")"
 done
@@ -141,11 +148,13 @@ install -Dm0755 fake_box %{buildroot}%{_libexecdir}/libreac/tests/fake_box
 # libreac's own suite, against the very objects %%build produced (the Makefile
 # finds them up to date and only archives them). Without this the RPM was built
 # and shipped without one assertion ever running -- the tests were not even in
-# the tarball.
-make test
+# the tarball. LIBREAC_SHARED_DIR points tests/conformance-soname.sh at the shared objects built
+# above, so the SONAME the packages ship is read with readelf before they are made.
+LIBREAC_SHARED_DIR="$PWD" make test
 
 %files
 %license LICENSE
+%{_libdir}/libreac.so.%{sover}
 %{_libdir}/libreac.so.%{version}
 
 %files devel
@@ -158,6 +167,7 @@ make test
 
 %files -n libreac-transport
 %license LICENSE
+%{_libdir}/libreac-transport.so.%{sover}
 %{_libdir}/libreac-transport.so.%{version}
 
 %files -n libreac-transport-devel
