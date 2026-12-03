@@ -55,6 +55,10 @@ struct reac_box_model;     /* reac_ctrlblk.h — the row a box role declares */
  * S-0808 = 8). 628 B / 340 B box-width frames per reac_ctrl_build_upstream_filler. */
 #define REAC_SLAVE_BOX_CHANNELS_DEFAULT 16
 
+/* The identity records a slave owes its master, one bit each (reac_slave.ident_due). */
+#define REAC_SLAVE_IDENT_DUE_FIRMWARE     0x1u   /* RQ1 0x0000 -> the 0016 DT1 */
+#define REAC_SLAVE_IDENT_DUE_REAC_VERSION 0x2u   /* RQ1 0x0600 -> the 001a DT1 */
+
 struct reac_slave_cfg {
 	const char *ifname;       /* the REAC NIC (raw AF_PACKET 0x8819, RX + TX) */
 	int box_channels;         /* our upstream input width (<= 40); 0 -> default 16 */
@@ -161,6 +165,8 @@ struct reac_slave {
 	uint16_t counter_offset;
 	int      counter_locked;      /* 1 once the offset is latched (reset on PHY-up) */
 	int      coldconnect_phase;   /* cycles the cdea 04 03 escalation 0014->0013->0016->001a */
+	unsigned ident_due;           /* identity RQ1s owed to our master, answered on the
+	                               * next unicast slot: REAC_SLAVE_IDENT_DUE_* bits */
 	int      box_master;          /* 0.5.6: the peer is a stagebox on M (see the cfg) */
 	int      bm_frame_box;        /* imitate the box's 340 B geometry (see the cfg) */
 	int      bm_burst_chanmap;    /* arm the burst on the box's chanmap (see the cfg) */
@@ -292,7 +298,9 @@ struct reac_slave_decision reac_slave_step_rx(struct reac_slave *s,
 /* PURE: reac_slave_step_rx with the received frame's bytes beside its parse — the
  * entry the engine's RX loop uses, because some of what a box must do on a frame
  * is in bytes the parse does not keep. Pre: s, rx non-NULL; `frame`/`len` are the
- * bytes `rx` was parsed from. Post: the same FSM step reac_slave_step_rx takes. */
+ * bytes `rx` was parsed from. Post: the same FSM step reac_slave_step_rx takes,
+ * and an identity RQ1 (0x0000 / 0x0600) from the learned master, once past the
+ * flood, is owed (ident_due) and answered by the next reac_slave_pick_slot. */
 struct reac_slave_decision reac_slave_step_rx_frame(struct reac_slave *s,
                                                     const struct reac_ctrl_parsed *rx,
                                                     const uint8_t *frame, size_t len);

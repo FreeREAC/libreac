@@ -17,6 +17,7 @@
 #include <reac/reac_packet_socket.h> /* the one door every AF_PACKET socket goes through */
 
 #include <stdlib.h>
+#include <reac/reac_identity.h>
 #include <string.h>
 #include <stdio.h>
 #include <math.h>          /* powf — used off the RT path (RX handler) only */
@@ -152,8 +153,26 @@ struct reac_slave_decision reac_slave_step_rx_frame(struct reac_slave *s,
                                                     const struct reac_ctrl_parsed *rx,
                                                     const uint8_t *frame, size_t len)
 {
-	(void)frame;
-	(void)len;
+	/* THE IDENTITY POLL IS ANSWERED NOW, NOT ON THE GRID (W5 on OHRCA). The desk's
+	 * grant sweep asks the identity page (RQ1 0x0000 and 0x0600 among six) and a
+	 * real S-1608 answers inside it - 750 us and 1500 us after the polls
+	 * (m5000-s1608 real-s1608-coldboot, 2026-07-11). Left to the ~100 ms join grid,
+	 * the answer missed the sweep, the M-5000 stopped it 48 ms later and re-hunted
+	 * (tests/test_slave_identity_reply.c). Only our learned master's poll, only once
+	 * we are past the flood, and only the two records every box row holds; the
+	 * pick below answers on this very slot. */
+	uint16_t addr;
+	uint8_t size;
+	if (s && rx && frame && s->fsm.have_master &&
+	    memcmp(rx->src, s->fsm.master_mac, 6) == 0 &&
+	    (s->fsm.state == FSM_COLDCONNECT || s->fsm.state == FSM_TX_MUTE ||
+	     s->fsm.state == FSM_ESTABLISHED) &&
+	    reac_ctrl_identity_request(frame, len, &addr, &size) == 1) {
+		if (addr == REAC_IDENTITY_ADDR_FIRMWARE)
+			s->ident_due |= REAC_SLAVE_IDENT_DUE_FIRMWARE;
+		else if (addr == REAC_IDENTITY_ADDR_REAC_VERSION)
+			s->ident_due |= REAC_SLAVE_IDENT_DUE_REAC_VERSION;
+	}
 	return reac_slave_step_rx(s, rx);
 }
 
@@ -514,6 +533,20 @@ struct reac_slave_slot reac_slave_pick_slot(struct reac_slave *s,
 	struct reac_slave_slot sl = { REAC_SLAVE_SLOT_NONE, REAC_BOX_BLOCK_CONFIG };
 	if (!s || !d || s->box_master)
 		return sl;              /* the box-master choreography is its own path */
+	/* An identity poll owed takes the next unicast slot, ahead of the grid and of
+	 * audio - firmware first, as the desk asked. It does not advance the grid. */
+	if (s->ident_due && (d->emit == REAC_SLAVE_EMIT_COLDCONNECT ||
+	                     d->emit == REAC_SLAVE_EMIT_UPSTREAM_AUDIO)) {
+		sl.kind = REAC_SLAVE_SLOT_BLOCK;
+		if (s->ident_due & REAC_SLAVE_IDENT_DUE_FIRMWARE) {
+			s->ident_due &= ~REAC_SLAVE_IDENT_DUE_FIRMWARE;
+			sl.block = REAC_BOX_BLOCK_CC0016;
+		} else {
+			s->ident_due &= ~REAC_SLAVE_IDENT_DUE_REAC_VERSION;
+			sl.block = REAC_BOX_BLOCK_CC001A;
+		}
+		return sl;
+	}
 	if (d->emit == REAC_SLAVE_EMIT_UPSTREAM_AUDIO) {
 		sl.kind = d->with_heartbeat ? REAC_SLAVE_SLOT_BOX_HB : REAC_SLAVE_SLOT_AUDIO;
 		return sl;

@@ -217,24 +217,29 @@ static void every_grid_phase_answers_in_time(void)
  * S-1608 never answers (0x1000..0x1111) get no identity block either. */
 static void only_our_master_and_only_what_we_hold(void)
 {
+	/* The firmware poll alone comes from another sender, same bytes. (The FSM
+	 * re-learns its master from any master frame while courting, so flipping every
+	 * poll would make the second one "ours" - the control is the poll that arrives
+	 * while the desk is still the master.) Nothing in the run may carry the 0016:
+	 * 27 steps from a fresh grid reach only its first record, the 0014. */
 	static struct golden_frame g[N(M5000_COURTS_OUR_SLAVE)];
 	memcpy(g, M5000_COURTS_OUR_SLAVE, sizeof g);
-	for (int i = 1; i < N(g); i++)              /* frame 0 teaches the master */
-		if (rq1_addr(g[i].f) >= 0)
-			g[i].f[11] ^= 0x01;                 /* the same bytes, another sender */
+	int flipped = 0;
+	for (int i = 1; i < N(g) && !flipped; i++)
+		if (rq1_addr(g[i].f) == 0x0000) {
+			g[i].f[11] ^= 0x01;
+			flipped = 1;
+		}
+	CHK(flipped);
 	struct reac_slave s;
 	courting_slave(&s, 0);
-	/* Rule out the grid, which emits 0016/001a on its own every 800 ms: count only
-	 * the slots inside the reply bound of each foreign poll. */
 	struct reac_ctrl_parsed p;
 	int answered = 0;
 	for (int i = 0; i < N(g); i++) {
 		reac_ctrl_parse(g[i].f, 50, &p);
 		struct reac_slave_decision d = reac_slave_step_rx_frame(&s, &p, g[i].f, 50);
 		struct reac_slave_slot sl = reac_slave_pick_slot(&s, &d);
-		int a = rq1_addr(g[i].f);
-		if (a >= 0 && sl.kind == REAC_SLAVE_SLOT_BLOCK &&
-		    (sl.block == REAC_BOX_BLOCK_CC0016 || sl.block == REAC_BOX_BLOCK_CC001A))
+		if (sl.kind == REAC_SLAVE_SLOT_BLOCK && sl.block == REAC_BOX_BLOCK_CC0016)
 			answered++;
 	}
 	CHK(answered == 0);
