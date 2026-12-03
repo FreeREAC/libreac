@@ -2,7 +2,7 @@
 # libreac, the Roland REAC protocol library, and libreac-transport, the sockets and threads that
 # carry it, from one source and one version. Two libraries, four binary packages.
 Name:           libreac
-Version:        1.12.2
+Version:        1.12.3
 # THE SONAME OF BOTH LIBRARIES IS 1 (owner ruling 2026-12-03, spec 2026-12-03-soname-1):
 # libreac.so.1 and libreac-transport.so.1, the real files keeping the full version. rpm generates
 # this package's `provides` and every consumer's runtime `requires` from it, so a consumer built
@@ -181,6 +181,10 @@ LIBREAC_SHARED_DIR="$PWD" make test
 %{_libexecdir}/libreac/tests/fake_box
 
 %changelog
+* Thu Dec 03 2026 Pau Aliagas <linuxnow@gmail.com> - 1.12.3-1
+- The soname of both libraries is 1 again (libreac.so.1, libreac-transport.so.1), so a
+  release no longer breaks the programs built against the one before. No code changes.
+
 * Fri Nov 27 2026 Pau Aliagas <linuxnow@gmail.com> - 1.12.2-1
 - Release 1.12.2: 1.12.1 was served in the quick set only (fc45 x86_64, trixie arm64); this is the same code
   published to the full matrix (fc45 aarch64, Debian bookworm and trixie, amd64 and arm64): a cell is filled by a

@@ -280,6 +280,9 @@ int reac_detect_rate_fd(int fd, int window_ms);
  * 24312, every field after rx_identity shifted by 8) and libreac-transport.so.3
  * becomes .so.4. Same rule, one library along.
  *
+ * 1.12.3: THE SONAME IS 1 AGAIN, FOR BOTH LIBRARIES (owner ruling 2026-12-03, #109):
+ *        libreac.so.1 and libreac-transport.so.1, LIBREAC_SOVERSION below. No code changes.
+ *
  * 1.12.0: THE COMPATIBILITY MECHANISMS ARE GONE, AND THE SONAME IS THE VERSION. Removed
  *        with the owner's ruling: the ABI promise (LIBREAC_ABI, tests/abi-layout.inc with its
  *        test and generator, and the version ranges that served it; the soname is now
@@ -431,7 +434,7 @@ int reac_detect_rate_fd(int fd, int window_ms);
  * `reac_transport_tunables_set` are ADDED symbols only; LIBREAC_ABI stays 4. */
 #define LIBREAC_VERSION_MAJOR 1
 #define LIBREAC_VERSION_MINOR 12
-#define LIBREAC_VERSION_PATCH 2
+#define LIBREAC_VERSION_PATCH 3
 
 /* THE SONAME OF BOTH LIBRARIES IS 1 (owner ruling 2026-12-03, spec 2026-12-03-soname-1):
  * libreac.so.1 and libreac-transport.so.1, the real files keeping the full version. 1.12.0 made the
