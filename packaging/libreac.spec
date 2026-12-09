@@ -10,7 +10,7 @@ Version:        1.12.3
 # LIBREAC_SOVERSION in include/reac/reac.h is the one definition: tests/conformance-packaging.sh
 # holds sover to it, and tests/conformance-soname.sh reads the built objects in %%check.
 %global sover 1
-Release:        1%{?dist}
+Release:        %{?omx_build}%{!?omx_build:1}%{?dist}
 Summary:        Roland REAC wire-format core (validate, counter, 24-bit decode/encode, capture)
 
 License:        GPL-3.0-or-later
