@@ -1,0 +1,382 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Pau Aliagas <linuxnow@gmail.com>
+
+/* THE MASTER KEEPS ITS CADENCE WHEN THE SYSTEM CLOCK IS SET.
+ *
+ * The launch-time backend works in CLOCK_TAI, and that clock follows every set of the
+ * system time. Set back by N seconds, the pacer used to sleep for N seconds, and the etf
+ * queue refuses a launch time earlier than the last one it released, so nothing left the
+ * machine and every box on the segment lost its master.
+ *
+ * THE INSTRUMENT. The real slot loop (reac_pacer_start) against a simulated machine: the
+ * clocks, the sleep and the sends are wrapped at link time, so time is virtual and a run of
+ * six seconds takes milliseconds, needs no privilege and gives the same answer every time.
+ * The queue is a model of sch_etf: it refuses a launch time that has passed or that is
+ * earlier than the last one it released, drops a frame with no launch time, and releases a
+ * frame one delta before its launch time. What is judged is the WIRE: when each frame left,
+ * and with which counter.
+ *
+ * Arms: A control, no step. B set back. D set forward. E set back twice. F set back by
+ * less than a lead. */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <time.h>
+
+#include <linux/if_packet.h>
+#include <linux/net_tstamp.h>
+
+#include <reac/reac.h>
+#include <reac/reac_master.h>
+#include <reac/transport/reac_etf_qdisc.h>
+#include <reac/transport/reac_pacer.h>
+
+#include "reac_handle_priv.h"
+
+static int fails;
+static const char *arm = "?";
+#define CHK(c, ...) do { \
+	if (!(c)) { fails++; fprintf(stderr, "FAIL [%s] %s:%d: %s: ", arm, __FILE__, __LINE__, #c); \
+	            fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); } \
+} while (0)
+
+#define MS       1000000ull
+#define SEC      1000000000ull
+#define LEAD_US  2500u
+#define DELTA    ((uint64_t)REAC_ETF_QDISC_DELTA_NS)
+#define SEND_NS  15000u            /* what one slot's work costs */
+#define T0       (100 * SEC)       /* the monotonic clock at the start of a run */
+
+/* ---- the machine ----------------------------------------------------------- */
+
+struct action {
+	uint64_t at;                   /* monotonic, from the start of the run */
+	int64_t  step;                 /* added to the system clock */
+};
+
+static struct {
+	struct reac_pacer *p;
+	uint64_t now;                  /* CLOCK_MONOTONIC */
+	int64_t  tai_off;              /* CLOCK_TAI - CLOCK_MONOTONIC */
+	uint64_t end;
+	const struct action *act;
+	int      n_act, i_act;
+	/* the queue */
+	struct { uint64_t launch; uint16_t counter; } q[512];
+	unsigned qn;
+	uint64_t last;                 /* the last launch time released */
+	int      bypass;
+	unsigned refused;
+	/* the wire */
+	uint64_t frames, wire_last, gap_max, gap_max_at;
+	uint64_t gap_min;
+	uint16_t top;                  /* the newest counter seen */
+	unsigned old;                  /* frames whose counter is behind the newest one */
+	uint64_t old_at;
+	uint64_t direct, launched, launched_last, direct_last;
+	uint64_t mark;                 /* gaps are judged from here on */
+} M;
+
+static uint64_t tai_now(void) { return (uint64_t)((int64_t)M.now + M.tai_off); }
+
+static void wire(uint64_t t, uint16_t counter, int direct)
+{
+	if (M.frames && t >= M.mark && M.wire_last >= M.mark) {
+		uint64_t gap = t - M.wire_last;
+		if (gap > M.gap_max) {
+			M.gap_max = gap;
+			M.gap_max_at = t - T0;
+		}
+		if (gap < M.gap_min)
+			M.gap_min = gap;
+	}
+	if (M.frames && (int16_t)(uint16_t)(counter - M.top) <= 0) {
+		M.old++;
+		M.old_at = t - T0;
+	} else {
+		M.top = counter;
+	}
+	M.frames++;
+	M.wire_last = t;
+	if (direct) {
+		M.direct++;
+		M.direct_last = t - T0;
+	} else {
+		M.launched++;
+		M.launched_last = t - T0;
+	}
+}
+
+/* Release what is due up to the monotonic instant `to`, in order of launch time. */
+static void queue_run(uint64_t to)
+{
+	while (M.qn) {
+		unsigned k = 0;
+		for (unsigned i = 1; i < M.qn; i++)
+			if (M.q[i].launch < M.q[k].launch)
+				k = i;
+		int64_t due = (int64_t)(M.q[k].launch - DELTA) - M.tai_off;
+		if (due > (int64_t)to)
+			return;
+		uint64_t t = due > (int64_t)M.now ? (uint64_t)due : M.now;
+		uint64_t launch = M.q[k].launch;
+		uint16_t counter = M.q[k].counter;
+		M.q[k] = M.q[--M.qn];
+		if (launch < (uint64_t)((int64_t)t + M.tai_off)) {
+			M.refused++;             /* it expired while it was queued */
+			continue;
+		}
+		M.last = launch;
+		wire(t, counter, 0);
+	}
+}
+
+static void act_run(void)
+{
+	const struct action *a = &M.act[M.i_act++];
+	M.tai_off += a->step;
+}
+
+static void advance(uint64_t to)
+{
+	while (M.i_act < M.n_act && T0 + M.act[M.i_act].at <= to) {
+		uint64_t at = T0 + M.act[M.i_act].at;
+		if (at > M.now) {
+			queue_run(at);
+			M.now = at;
+		}
+		act_run();
+	}
+	queue_run(to);
+	if (to > M.now)
+		M.now = to;
+	if (M.now >= M.end)
+		atomic_store_explicit(&M.p->running, 0, memory_order_release);
+}
+
+/* ---- the doors the loop uses ------------------------------------------------ */
+
+int __real_clock_gettime(clockid_t c, struct timespec *ts);
+int __wrap_clock_gettime(clockid_t c, struct timespec *ts);
+int __wrap_clock_gettime(clockid_t c, struct timespec *ts)
+{
+	if (!M.p)
+		return __real_clock_gettime(c, ts);
+	uint64_t v = c == CLOCK_TAI ? tai_now() : M.now;
+	ts->tv_sec = (time_t)(v / SEC);
+	ts->tv_nsec = (long)(v % SEC);
+	return 0;
+}
+
+int __wrap_clock_nanosleep(clockid_t c, int flags, const struct timespec *d, struct timespec *r);
+int __wrap_clock_nanosleep(clockid_t c, int flags, const struct timespec *d, struct timespec *r)
+{
+	(void)r;
+	if (flags != TIMER_ABSTIME)
+		abort();
+	uint64_t want = (uint64_t)d->tv_sec * SEC + (uint64_t)d->tv_nsec;
+	/* In pieces, so that a clock set during the sleep moves the end of a sleep on it. */
+	while (atomic_load_explicit(&M.p->running, memory_order_acquire)) {
+		int64_t left = (int64_t)(want - (c == CLOCK_TAI ? tai_now() : M.now));
+		if (left <= 0)
+			break;
+		advance(M.now + (left > 50000 ? 50000ull : (uint64_t)left));
+	}
+	return 0;
+}
+
+static ssize_t emit(const uint8_t *f, size_t n, const uint64_t *launch)
+{
+	uint16_t counter = (uint16_t)(f[REAC_HDR_COUNTER_OFF] | f[REAC_HDR_COUNTER_OFF + 1] << 8);
+	advance(M.now + SEND_NS);
+	if (M.bypass) {
+		wire(M.now, counter, 1);
+	} else if (!launch || *launch < tai_now() || *launch < M.last || M.qn >= 512) {
+		M.refused++;
+	} else {
+		M.q[M.qn].launch = *launch;
+		M.q[M.qn++].counter = counter;
+	}
+	return (ssize_t)n;
+}
+
+ssize_t __wrap_sendto(int fd, const void *b, size_t n, int fl, const struct sockaddr *a, socklen_t al);
+ssize_t __wrap_sendto(int fd, const void *b, size_t n, int fl, const struct sockaddr *a, socklen_t al)
+{
+	(void)fd; (void)fl; (void)a; (void)al;
+	return emit(b, n, NULL);
+}
+
+ssize_t __wrap_sendmsg(int fd, const struct msghdr *m, int fl);
+ssize_t __wrap_sendmsg(int fd, const struct msghdr *m, int fl)
+{
+	(void)fd; (void)fl;
+	uint64_t launch = 0;
+	int have = 0;
+	for (struct cmsghdr *c = CMSG_FIRSTHDR(m); c; c = CMSG_NXTHDR((struct msghdr *)m, c))
+		if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_TXTIME) {
+			memcpy(&launch, CMSG_DATA(c), sizeof launch);
+			have = 1;
+		}
+	return emit(m->msg_iov[0].iov_base, m->msg_iov[0].iov_len, have ? &launch : NULL);
+}
+
+int __wrap_setsockopt(int fd, int lvl, int opt, const void *v, socklen_t n);
+int __wrap_setsockopt(int fd, int lvl, int opt, const void *v, socklen_t n)
+{
+	(void)fd;
+	if (lvl == SOL_PACKET && opt == PACKET_QDISC_BYPASS && n == sizeof(int))
+		memcpy(&M.bypass, v, sizeof(int));
+	return 0;
+}
+
+ssize_t __wrap_recv(int fd, void *b, size_t n, int fl);
+ssize_t __wrap_recv(int fd, void *b, size_t n, int fl)
+{
+	(void)fd; (void)b; (void)n; (void)fl;
+	errno = EAGAIN;
+	return -1;
+}
+
+ssize_t __wrap_recvmsg(int fd, struct msghdr *m, int fl);
+ssize_t __wrap_recvmsg(int fd, struct msghdr *m, int fl)
+{
+	(void)fd; (void)m; (void)fl;
+	errno = EAGAIN;
+	return -1;
+}
+
+/* ---- one run ---------------------------------------------------------------- */
+
+static char said[8192];
+
+/* The gaps on the wire are judged from 100 ms on: the first lead is the start-up. */
+static void run(const char *name, const struct action *act, int n_act, uint64_t length)
+{
+	static const uint8_t us[6] = { 0x00, 0x40, 0xab, 0x01, 0x02, 0x03 };
+	const int fps = 8000;
+	struct reac_pacer *p = calloc(1, sizeof *p);
+	arm = name;
+	int fd = open("/dev/null", O_RDWR);
+	if (!p || fd < 0 || !(p->handle = reac_handle_adopt(fd)) ||
+	    reac_frame_ring_init(&p->ring, 64, REAC_PACER_SLOT_SZ) != 0) {
+		CHK(0, "the pacer could not be built");
+		exit(1);
+	}
+	memcpy(p->src, us, 6);
+	p->fps = fps;
+	p->cpu = -1;
+	p->period_ns = reac_pacer_period_ns(fps);
+	p->slot_period_ns = p->period_ns;
+	p->catchup_max_slots = 8;
+	p->handle->etf_on = 1;
+	p->handle->etf_lead_ns = LEAD_US * 1000u;
+	struct reac_console_cfg idle = REAC_CONSOLE_CFG_IDLE;
+	reac_master_init(&p->master, us, &idle, fps);
+
+	memset(&M, 0, sizeof M);
+	M.now = T0;
+	M.tai_off = (int64_t)(1700000000ull * SEC);
+	M.end = T0 + length;
+	M.act = act;
+	M.n_act = n_act;
+	M.mark = T0 + 100 * MS;
+	M.gap_min = UINT64_MAX;
+	M.p = p;
+	if (reac_pacer_start(p) != 0) {
+		CHK(0, "the pacer thread did not start");
+		exit(1);
+	}
+	pthread_join(p->thread, NULL);
+
+	memset(said, 0, sizeof said);
+	FILE *o = fmemopen(said, sizeof said - 1, "w");
+	if (o) {
+		reac_pacer_log_drain(p, o);
+		fclose(o);
+	}
+	M.p = NULL;
+	printf("  %-34s %6llu frames, gap %5llu..%-10llu ns, %u behind the count, %u refused, "
+	       "%llu sent directly\n", name, (unsigned long long)M.frames,
+	       (unsigned long long)M.gap_min, (unsigned long long)M.gap_max, M.old, M.refused,
+	       (unsigned long long)M.direct);
+	reac_pacer_close(p);
+	free(p);
+}
+
+#define PERIOD 125000ull
+/* What one lead holds: the frames that are in the queue when the clock is set. */
+#define LEAD_SLOTS (LEAD_US * 1000ull / PERIOD)
+
+int main(void)
+{
+	printf("test_pacer_clock_step: the cadence on the wire when the system clock is set\n");
+
+	run("A control", NULL, 0, 6 * SEC);
+	CHK(M.frames >= 47970, "%llu frames in 6 s", (unsigned long long)M.frames);
+	CHK(M.gap_max <= PERIOD + 1000, "the longest gap is %llu ns", (unsigned long long)M.gap_max);
+	CHK(M.old == 0 && M.refused == 0 && M.direct == 0, "every frame is launched, in order");
+	CHK(!strstr(said, "system clock"), "nothing is said about the clock: %s", said);
+
+	{
+		/* The old frames are the ones that were queued: they leave when the clock has
+		 * caught up, in the cadence, and there are never more than one lead of them. */
+		static const struct action a[] = { { .at = 1 * SEC + 70000, .step = -3 * (int64_t)SEC } };
+		run("B back 3 s", a, 1, 6 * SEC);
+		CHK(M.gap_max <= 2 * PERIOD + 50000, "the longest gap is %llu ns, at %llu ms",
+		    (unsigned long long)M.gap_max, (unsigned long long)(M.gap_max_at / MS));
+		CHK(M.frames >= 47970, "%llu frames in 6 s", (unsigned long long)M.frames);
+		CHK(M.old <= LEAD_SLOTS + 1, "%u old frames", M.old);
+		CHK(M.old_at < 4 * SEC + 5 * MS, "the last one at %llu ms",
+		    (unsigned long long)(M.old_at / MS));
+		CHK(M.refused == 0, "%u refused", M.refused);
+		CHK(M.direct_last < 4 * SEC + 5 * MS && M.launched_last > 5900 * MS,
+		    "launch times are used again when they are valid (last direct %llu ms)",
+		    (unsigned long long)(M.direct_last / MS));
+		CHK(strstr(said, "system clock was set back by 3.00") != NULL, "said: %s", said);
+		CHK(strstr(said, "launch times are used again") != NULL, "said: %s", said);
+	}
+	{
+		static const struct action a[] = { { .at = 1 * SEC + 70000, .step = 3 * (int64_t)SEC } };
+		run("D forward 3 s", a, 1, 6 * SEC);
+		CHK(M.gap_max <= 2 * LEAD_US * 1000ull, "the longest gap is %llu ns",
+		    (unsigned long long)M.gap_max);
+		CHK(M.old == 0, "%u old frames", M.old);
+		CHK(M.refused <= LEAD_SLOTS + 2, "%u refused", M.refused);
+		CHK(M.direct == 0, "%llu sent directly", (unsigned long long)M.direct);
+	}
+	{
+		static const struct action a[] = {
+			/* 3 s in all: the counter is 16 bits, and 4.1 s of slots are half of it. */
+			{ .at = 1 * SEC + 70000, .step = -2 * (int64_t)SEC },
+			{ .at = 2 * SEC + 31000, .step = -1 * (int64_t)SEC },
+		};
+		run("E back 2 s, then 1 s", a, 2, 6 * SEC);
+		CHK(M.gap_max <= 2 * PERIOD + 50000, "the longest gap is %llu ns, at %llu ms",
+		    (unsigned long long)M.gap_max, (unsigned long long)(M.gap_max_at / MS));
+		CHK(M.old <= LEAD_SLOTS + 1, "%u old frames", M.old);
+		CHK(M.direct_last > 3900 * MS && M.direct_last < 4 * SEC + 5 * MS, "last direct %llu ms",
+		    (unsigned long long)(M.direct_last / MS));
+		CHK(M.refused == 0, "%u refused", M.refused);
+	}
+	{
+		static const struct action a[] = { { .at = 1 * SEC + 70000, .step = -1 * (int64_t)MS } };
+		run("F back 1 ms", a, 1, 3 * SEC);
+		CHK(M.gap_max <= 1 * MS + PERIOD + 1000, "the longest gap is %llu ns",
+		    (unsigned long long)M.gap_max);
+		CHK(M.old == 0 && M.refused == 0 && M.direct == 0, "the launch grid waits for it");
+	}
+
+	if (fails) {
+		printf("test_pacer_clock_step: %d FAILED\n", fails);
+		return 1;
+	}
+	printf("OK: the wire keeps its cadence through every set of the system clock\n");
+	return 0;
+}
