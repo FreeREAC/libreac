@@ -138,6 +138,14 @@ struct reac_slave_cfg {
  * actions drive. The master MAC is LEARNED from the wire (fsm.master_mac), never
  * configured — a box learns its master from the L2 source (reac_fsm doc). */
 struct reac_slave {
+	/* THE PRODUCER'S BURST: the graph's quantum in samples, written by whoever fills
+	 * tx_ring, any thread, relaxed. 0 = not said. It sizes how much of the ring may wait
+	 * (reac_slave.c, keep_inputs_fresh). */
+	_Atomic uint32_t graph_quantum;
+	/* Samples per input dropped as too old, the oldest first, while frames were going
+	 * out. What waits while nothing is sent is dropped too and is not counted: nobody
+	 * was to hear it. Written by the engine thread, read by any. */
+	_Atomic uint64_t tx_trimmed;
 	struct reac_fsm fsm;          /* the pure JOIN/HOLD slave establishment FSM */
 	int box_channels;
 	int sample_rate;

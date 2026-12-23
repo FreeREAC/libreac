@@ -254,6 +254,10 @@ unsigned reac_etf_drain_errors(int fd, unsigned budget, uint8_t *first_code);
 unsigned reac_etf_drain(int fd, unsigned budget, uint8_t *first_code,
                         void (*on_msg)(struct msghdr *m, void *ctx), void *ctx);
 
+/* Send past the device's queue (`on`), or through it again. A socket option, so it needs
+ * no privilege and can change under a running pacer. 0, or -errno. */
+int reac_etf_bypass(int fd, int on);
+
 /* CLOCK_TAI now, in nanoseconds. 0 when the clock is unreadable — the caller checks,
  * because a launch time computed from a zero base would be 1970. */
 uint64_t reac_etf_tai_ns(void);
