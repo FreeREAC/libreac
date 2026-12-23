@@ -1825,7 +1825,11 @@ static void *pacer_loop(void *arg)
 		 * reac_pacer_apply_rate: this re-runs the FSM's own init at the new
 		 * fps, which is the internal re-establish the spec calls for — no
 		 * process restart, no new socket, the box simply re-enrolls. */
-		reac_pacer_rate_drain(p);
+		if (reac_pacer_rate_drain(p) && h && h->etf_on)
+			/* The launch grid counts in the new pace from this slot's launch time on.
+			 * With following on the discipline hands it each period, and without it
+			 * the grid would go on at the pace it was started with. */
+			reac_etf_grid_init(&h->etf_grid, p->fps, h->etf_grid.launch_ns);
 
 		/* Advance the master FSM by one frame; stamp the counter + control block.
 		 * This turns a plain audio FILLER into the right cdea/cfea control frame
