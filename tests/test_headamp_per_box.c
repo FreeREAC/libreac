@@ -22,7 +22,10 @@
  *   5. a write that names a box which is gone changes that box's values and sends nothing;
  *   6. the values a master starts with: a cell for every box is sent to every box, one kept
  *      for a box wins over it there and is sent to no other;
- *   7. the bank forgets the box set longest ago, and then it has nothing. */
+ *   7. the bank forgets the box set longest ago, and then it has nothing;
+ *   8. a box that takes another's place at once, before the master's opening transfer is
+ *      over: its join waits, the master takes it in a slot of its own and not on a frame,
+ *      and the box says nothing more until the grant has gone out. */
 #define _GNU_SOURCE
 #include <net/if.h>
 #include <stdio.h>
@@ -306,6 +309,23 @@ int main(void)
 	free(p);
 
 	bank();
+
+	/* 8. B declares itself the moment A has gone, and is then silent */
+	p = fresh(NULL);
+	arrives(p, BOX_A);
+	CHK(set(p, BOX_A, IN2, REAC_HEADAMP_PHANTOM, 1) == 1);
+	slots(p, 10);
+	CHK(ones[IN2][REAC_HEADAMP_PHANTOM] == 1);
+	leaves(p, BOX_A);
+	says(p, US, BOX_B, CFG16);
+	CHK(p->master.state == REAC_M_PROBING && p->master.join_held);
+	clear();
+	for (int i = 0; i < 60000 && !whole(); i++)
+		slot(p);
+	CHK(whole());
+	CHK(memcmp(p->master.box_mac, BOX_B, 6) == 0);
+	CHK(lit() == 0);
+	free(p);
 
 	if (fails) {
 		fprintf(stderr, "test_headamp_per_box: %d check(s) failed\n", fails);
