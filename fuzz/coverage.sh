@@ -70,7 +70,7 @@ funcs() {
 	knock) echo src/reac_knock.c :: reac_knock_init reac_knock_heard reac_knock_step ;;
 	grant) echo src/reac_grant.c src/reac_headamp_tx.c :: \
 		reac_grant_alloc_fits reac_grant_allocate reac_grant_headamp_value \
-		reac_grant_build_sweep param_value_ok reac_headamp_tx_init reac_headamp_tx_set \
+		reac_grant_build_sweep reac_headamp_cell_ok reac_headamp_tx_init reac_headamp_tx_set \
 		reac_headamp_default reac_headamp_tx_effective reac_headamp_tx_arm_scene \
 		reac_headamp_tx_set_resweep reac_headamp_tx_next ;;
 	pcap) echo src/pcap_source.c :: rd_u32 pcap_source_open pcap_source_next \

@@ -19,7 +19,10 @@
  *   3. the first box back: its 48 V is back, without what was set on the second one;
  *   4. a box that takes the place of another in the middle of its grant, and the sweep it
  *      is granted with;
- *   5. a cell configured for the segment is sent to every box. */
+ *   5. a write that names a box which is gone changes that box's values and sends nothing;
+ *   6. the values a master starts with: a cell for every box is sent to every box, one kept
+ *      for a box wins over it there and is sent to no other;
+ *   7. the bank forgets the box set longest ago, and then it has nothing. */
 #define _GNU_SOURCE
 #include <net/if.h>
 #include <stdio.h>
@@ -29,7 +32,8 @@
 #include <reac/reac.h>
 #include <reac/reac_ctrl.h>
 #include <reac/reac_ctrlblk.h>
-#include <reac/reac_headamp_tx.h>
+#include <reac/reac_headamp_bank.h>
+#include <reac/reac_macaddr.h>
 #include <reac/reac_master.h>
 #include <reac/transport/reac_pacer.h>
 
@@ -153,13 +157,20 @@ static void arrives(struct reac_pacer *p, const uint8_t box[6])
 	CHK(whole());
 }
 
+/* What a controller does: one cell of the box it means. */
+static int set(struct reac_pacer *p, const uint8_t box[6], uint8_t ch, uint8_t param,
+               uint8_t value)
+{
+	return reac_pacer_headamp_set(p, reac_mac48_pack(box), ch, param, value);
+}
+
 static void leaves(struct reac_pacer *p, const uint8_t box[6])
 {
 	says(p, US, box, BYE);
 	CHK(p->master.state == REAC_M_PROBING);
 }
 
-static struct reac_pacer *fresh(void)
+static struct reac_pacer *fresh(const struct reac_headamp_bank *from)
 {
 	struct reac_pacer *p = calloc(1, sizeof *p);
 	if (!p)
@@ -167,19 +178,54 @@ static struct reac_pacer *fresh(void)
 	memcpy(p->src, US, 6);
 	struct reac_console_cfg idle = REAC_CONSOLE_CFG_IDLE;
 	reac_master_init(&p->master, US, &idle, 4000);
-	reac_headamp_tx_init(&p->headamp);
+	reac_pacer_headamp_start(p, from);
 	reac_master_set_headamp_src(&p->master, &p->headamp);
 	return p;
 }
 
+/* 7. The bank alone: it remembers the boxes set last, and a box it forgot has nothing. */
+static void bank(void)
+{
+	struct reac_headamp_bank b = { 0 };
+	struct reac_headamp_tx t;
+
+	for (uint64_t m = 1; m <= REAC_HEADAMP_BANK_BOXES; m++)
+		CHK(reac_headamp_bank_set(&b, m, IN2, REAC_HEADAMP_SENS, (uint8_t)m) == 0);
+	CHK(reac_headamp_bank_set(&b, 1, IN3, REAC_HEADAMP_PAD, 1) == 0);  /* 1 is the last now */
+	CHK(b.n == REAC_HEADAMP_BANK_BOXES);
+	CHK(reac_headamp_bank_set(&b, 99, IN2, REAC_HEADAMP_PHANTOM, 1) == 0);
+	CHK(b.n == REAC_HEADAMP_BANK_BOXES);
+	CHK(reac_headamp_bank_box(&b, 2) == NULL);
+	for (uint64_t m = 1; m <= REAC_HEADAMP_BANK_BOXES; m++) {
+		const struct reac_headamp_cells *c = reac_headamp_bank_box(&b, m);
+		CHK(m == 2 || (c && c->value[IN2][REAC_HEADAMP_SENS] == m));
+		CHK(m == 2 || (c && c->set[IN3][REAC_HEADAMP_PAD] == (m == 1)));
+	}
+	const struct reac_headamp_cells *c = reac_headamp_bank_box(&b, 99);
+	CHK(c && c->set[IN2][REAC_HEADAMP_PHANTOM] && !c->set[IN2][REAC_HEADAMP_SENS]);
+	CHK(reac_headamp_bank_set(&b, 100, IN2, REAC_HEADAMP_SENS, 0x38) == -1);
+	CHK(reac_headamp_bank_box(&b, 100) == NULL && reac_headamp_bank_box(&b, 3));
+
+	/* what waited for one box is not sent to the next, and the period stays */
+	reac_headamp_tx_init(&t);
+	reac_headamp_tx_set_resweep(&t, 77);
+	reac_headamp_tx_set(&t, IN2, REAC_HEADAMP_PHANTOM, 1);
+	reac_headamp_tx_arm_scene(&t, BASE, INPUTS);
+	reac_headamp_bank_load(&b, 3, &t);
+	uint8_t ch, param, value;
+	CHK(reac_headamp_tx_next(&t, &ch, &param, &value) == 0);
+	CHK(t.resweep_period == 77 && t.active);
+	CHK(!t.set[IN2][REAC_HEADAMP_PHANTOM] && t.value[IN2][REAC_HEADAMP_SENS] == 3);
+}
+
 int main(void)
 {
-	struct reac_pacer *p = fresh();
+	struct reac_pacer *p = fresh(NULL);
 
 	/* 1. the control */
 	arrives(p, BOX_A);
 	CHK(lit() == 0);
-	CHK(reac_pacer_headamp_set(p, IN2, REAC_HEADAMP_PHANTOM, 1) == 1);
+	CHK(set(p, BOX_A, IN2, REAC_HEADAMP_PHANTOM, 1) == 1);
 	slots(p, 10);
 	CHK(ones[IN2][REAC_HEADAMP_PHANTOM] == 1);
 
@@ -187,7 +233,7 @@ int main(void)
 	leaves(p, BOX_A);
 	arrives(p, BOX_B);
 	CHK(lit() == 0);
-	CHK(reac_pacer_headamp_set(p, IN3, REAC_HEADAMP_PAD, 1) == 1);
+	CHK(set(p, BOX_B, IN3, REAC_HEADAMP_PAD, 1) == 1);
 	slots(p, 10);
 	CHK(ones[IN3][REAC_HEADAMP_PAD] == 1);
 
@@ -216,17 +262,50 @@ int main(void)
 		slot(p);
 	CHK(p->master.state == REAC_M_GRANTING && whole());
 	CHK(lit() == 0);
+
+	/* ... and its scene behind it */
+	for (int i = 0; i < 60000 && p->master.state != REAC_M_ESTABLISHED; i++) {
+		slot(p);
+		if (i % 400 == 0)
+			says(p, US, BOX_B, CFG16);
+	}
+	CHK(p->master.state == REAC_M_ESTABLISHED);
+	slots(p, 1000);
+	CHK(lit() == 0);
+
+	/* 5. a write for the box that is no longer there */
+	CHK(set(p, BOX_A, IN3, REAC_HEADAMP_PHANTOM, 1) == 1);
+	slots(p, 1000);
+	CHK(lit() == 0);
+	leaves(p, BOX_B);
+	arrives(p, BOX_A);
+	CHK(ones[IN2][REAC_HEADAMP_PHANTOM] >= 1 && ones[IN3][REAC_HEADAMP_PHANTOM] >= 1);
+	CHK(lit() == ones[IN2][REAC_HEADAMP_PHANTOM] + ones[IN3][REAC_HEADAMP_PHANTOM]);
+	/* ... and one that names no box, or no cell */
+	CHK(reac_pacer_headamp_set(p, 0, IN2, REAC_HEADAMP_PHANTOM, 1) == -1);
+	CHK(set(p, BOX_A, REAC_HEADAMP_MAX_CH, REAC_HEADAMP_PHANTOM, 1) == -1);
+	CHK(set(p, BOX_A, IN2, REAC_HEADAMP_PHANTOM, 2) == -1);
 	free(p);
 
-	/* 5. configured for the segment: every box */
-	p = fresh();
-	CHK(reac_headamp_tx_set(&p->headamp, IN2, REAC_HEADAMP_PHANTOM, 1) == 0);
+	/* 6. what a master starts with: cells for every box, and those kept for box A, which
+	 * win over them. A change that waits for box A does not go to box B. */
+	struct reac_headamp_bank kept = { 0 };
+	CHK(reac_headamp_bank_set(&kept, 0, IN2, REAC_HEADAMP_PHANTOM, 1) == 0);
+	CHK(reac_headamp_bank_set(&kept, reac_mac48_pack(BOX_A), IN2, REAC_HEADAMP_PHANTOM, 0) == 0);
+	CHK(reac_headamp_bank_set(&kept, reac_mac48_pack(BOX_A), IN3, REAC_HEADAMP_PHANTOM, 1) == 0);
+	p = fresh(&kept);
 	arrives(p, BOX_A);
-	CHK(ones[IN2][REAC_HEADAMP_PHANTOM] >= 1);
+	CHK(ones[IN3][REAC_HEADAMP_PHANTOM] >= 1);
+	CHK(lit() == ones[IN3][REAC_HEADAMP_PHANTOM]);
+	CHK(set(p, BOX_A, IN3 + 1, REAC_HEADAMP_PHANTOM, 1) == 1);
+	reac_pacer_headamp_drain(p);
 	leaves(p, BOX_A);
 	arrives(p, BOX_B);
 	CHK(ones[IN2][REAC_HEADAMP_PHANTOM] >= 1);
+	CHK(lit() == ones[IN2][REAC_HEADAMP_PHANTOM]);
 	free(p);
+
+	bank();
 
 	if (fails) {
 		fprintf(stderr, "test_headamp_per_box: %d check(s) failed\n", fails);
