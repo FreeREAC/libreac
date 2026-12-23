@@ -34,7 +34,10 @@
  *   - a decoded frame adds its twelve samples to the ring, or what the ring had room
  *     for, and the ring never holds more than its capacity;
  *   - the samples in the ring are the frame's, channel by channel, as the decoders of
- *     libreac read them, and every row above the frame's width is silent. */
+ *     libreac read them, and every row above the frame's width is silent.
+ *
+ * Each property's comment records a mutant (a one-line change that makes the library
+ * wrong on purpose) and a seed of fuzz/corpus/rx on which the property stops it. */
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -147,7 +150,10 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		}
 		const size_t clean = reac_frame_clean_len(len);
 		/* contract: include/reac/reac.h (the clean length is the frame's own, never
-		 * longer than what arrived) */
+		 * longer than what arrived)
+		 * mutant: src/reac.c:75 `len - 2` -> `len + 2`
+		 * input: downstream
+		 */
 		if (clean > len)
 			abort();
 
@@ -172,15 +178,41 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 
 		const uint64_t ok0 = atomic_load(&rx.frames_ok), bad0 = atomic_load(&rx.frames_bad);
 		const int took = gate_accepts(&rx, exact, clean);
-		/* contract: include/reac/transport/reac_rx.h:40-47 (one stream per receiver)
-		 * and :97-101 (the lock on the first box's source MAC) */
+		/* contract: include/reac/transport/reac_rx.h:38-47 (one stream per receiver),
+		 * :106-110 (the lock on the first box's source MAC) and :172-180 (a peer the
+		 * caller names replaces it)
+		 * mutant: transport/src/reac_rx.c:168 `|| !broadcast` -> ``
+		 * input: downstream
+		 * mutant: transport/src/reac_rx.c:168 `len != (size_t)REAC_FRAME_BYTES ||` -> ``
+		 * input: downstream-short
+		 * mutant: transport/src/reac_rx.c:170 `!rx->up_src_locked || memcmp(rx->up_src, frame + 6, 6) == 0` -> `1`
+		 * input: downstream-other-desk
+		 * mutant: transport/src/reac_rx.c:172 `reac_upstream_channels(len) < 0` -> `0`
+		 * input: return-no-box-width
+		 * mutant: transport/src/reac_rx.c:180 `if (broadcast)` -> `if (0)`
+		 * input: return-broadcast-first
+		 * mutant: transport/src/reac_rx.c:186 `memcmp(rx->up_src, frame + 6, 6) == 0` -> `1`
+		 * input: return-other-box
+		 * mutant: transport/src/reac_rx.c:134 `memcmp(rx->up_src, mac, 6) == 0` -> `1`
+		 * input: named-peer
+		 */
 		if (took != want)
 			abort();
-		/* The lock the receiver holds is the one the frames and the caller made. */
+		/* The lock the receiver holds is the one the frames and the caller made.
+		 * contract: include/reac/transport/reac_rx.h:106-110
+		 * mutant: transport/src/reac_rx.c:182 `frame + 6` -> `frame`
+		 * input: return-16
+		 * mutant: transport/src/reac_rx.c:183 `rx->up_src_locked = 1;` -> ``
+		 * input: return-16
+		 */
 		if (rx.up_src_locked != locked || (locked && memcmp(rx.up_src, lock, 6) != 0))
 			abort();
 		if (!took) {
-			/* A frame that is not ours is not counted as decoded or bad. */
+			/* A frame that is not ours is not counted as decoded or bad.
+			 * contract: transport/src/reac_rx.c (the loop counts it in frames_other)
+			 * mutant: transport/src/reac_rx.c:169 `return 0;` -> `return (atomic_fetch_add(&rx->frames_bad, 1), 0);`
+			 * input: downstream
+			 */
 			if (atomic_load(&rx.frames_ok) != ok0 || atomic_load(&rx.frames_bad) != bad0)
 				abort();
 			free(exact);
@@ -192,21 +224,40 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		feed_frame(&rx, mode, exact, clean);
 		const uint64_t ok = atomic_load(&rx.frames_ok) - ok0;
 		const uint64_t bad = atomic_load(&rx.frames_bad) - bad0;
-		/* Counted once, one way or the other. */
+		/* Counted once, one way or the other.
+		 * mutant: transport/src/reac_rx.c:95 `atomic_fetch_add_explicit(&rx->frames_bad, 1, memory_order_relaxed);` -> ``
+		 * input: downstream-bad-marker
+		 * mutant: transport/src/reac_rx.c:120 `&rx->frames_ok, 1` -> `&rx->frames_ok, 2`
+		 * input: downstream
+		 */
 		if (ok + bad != 1)
 			abort();
 		const uint32_t after = reac_ring_readable(&ring);
-		/* The ring never holds more than its capacity less the one empty slot. */
+		/* The ring never holds more than its capacity less the one empty slot.
+		 * contract: include/reac/transport/reac_ring.h:28-50 (the mask is the capacity
+		 * less one, and the consumer sees the frames available)
+		 * mutant: transport/src/reac_ring.c:57 `(h - t) & r->mask` -> `h - t`
+		 * input: return-narrows
+		 */
 		if (after > ring.mask)
 			abort();
 		if (bad) {
+			/* A frame that did not decode puts nothing in the ring.
+			 * mutant: transport/src/reac_rx.c:95 `memory_order_relaxed);` -> `memory_order_relaxed); reac_ring_write(rx->ring, (const float[480]){ 0 }, 12, 40);`
+			 * input: downstream-bad-marker
+			 */
 			if (after != before)
 				abort();
 			free(exact);
 			continue;
 		}
 		/* Twelve samples, or what there was room for.
-		 * contract: include/reac/transport/reac_ring.h (a full ring drops the newest) */
+		 * contract: include/reac/transport/reac_ring.h:17-21 (a full ring drops the newest)
+		 * mutant: transport/src/reac_ring.c:103 `w = free_slots;` -> ``
+		 * input: named-peer
+		 * mutant: transport/src/reac_ring.c:63 `r->mask - ` -> `r->capacity - `
+		 * input: named-peer
+		 */
 		if (after - before != (room < SAMPLES ? room : SAMPLES))
 			abort();
 
@@ -221,17 +272,33 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 				nch = mode->n_channels > WIDTH_MAX ? WIDTH_MAX : mode->n_channels;
 				ns = reac_decode(exact, clean, mode, s24);
 			}
-			/* The feed decoded it, so the decoder does. */
+			/* The feed decoded it, so the decoder does.
+			 * mutant: transport/src/reac_rx.c:94 `ns < 0` -> `ns < 0 && (ns = 12) < 0`
+			 * input: downstream-bad-marker
+			 */
 			if (ns != SAMPLES)
 				abort();
+			/* Twelve samples were there, so twelve are read.
+			 * contract: include/reac/transport/reac_ring.h:78-82 (the samples read)
+			 * mutant: transport/src/reac_ring.c:126 `avail < n ? avail : n` -> `avail < n ? avail : n - 1`
+			 * input: return-16
+			 */
 			if (reac_ring_read_planar(&ring, dst, WIDTH_MAX, SAMPLES) != SAMPLES)
 				abort();
 			for (int c = 0; c < WIDTH_MAX; c++)
 				for (int s = 0; s < SAMPLES; s++) {
-					/* contract: include/reac/transport/reac_ring.h (the rows a
+					/* contract: include/reac/transport/reac_ring.h:52-74 (the rows a
 					 * narrower source does not write are silent) */
 					const float want_s = c < nch
 						? reac_s24le_to_f32(&s24[(size_t)(c * ns + s) * 3]) : 0.0f;
+					/* The second record is the sabotage patch fuzz/sabotage/rx.patch.
+					 * mutant: transport/src/reac_rx.c:118 `(ch * ns + s) * 3` -> `(s * nch + ch) * 3`
+					 * input: downstream
+					 * mutant: transport/src/reac_ring.c:76 `c = src_channels` -> `c = src_channels + 1`
+					 * input: return-narrows
+					 * mutant: transport/src/reac_ring.c:115 `(pos + 1) & r->mask` -> `pos + 1`
+					 * input: return-narrows
+					 */
 					if (memcmp(&rows[c][s], &want_s, sizeof want_s) != 0)
 						abort();
 				}
