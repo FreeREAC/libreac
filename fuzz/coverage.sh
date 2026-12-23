@@ -70,13 +70,29 @@ funcs() {
 	knock) echo src/reac_knock.c :: reac_knock_init reac_knock_heard reac_knock_step ;;
 	grant) echo src/reac_grant.c src/reac_headamp_tx.c :: \
 		reac_grant_alloc_fits reac_grant_allocate reac_grant_headamp_value \
-		reac_grant_build_sweep param_value_ok reac_headamp_tx_init reac_headamp_tx_set \
+		reac_grant_build_sweep reac_headamp_cell_ok reac_headamp_tx_init reac_headamp_tx_set \
 		reac_headamp_default reac_headamp_tx_effective reac_headamp_tx_arm_scene \
 		reac_headamp_tx_set_resweep reac_headamp_tx_next ;;
 	pcap) echo src/pcap_source.c :: rd_u32 pcap_source_open pcap_source_next \
 		pcap_source_close ;;
 	qdisc) echo transport/src/reac_etf_qdisc.c :: qdisc_dump qdisc_kind state_each \
 		reac_etf_qdisc_state stats_take2 stats_take1 stats_each reac_etf_qdisc_stats_read ;;
+	rx) echo transport/src/reac_rx.c transport/src/reac_ring.c :: \
+		gate_accepts feed_frame reac_rx_peer_reset next_pow2 reac_ring_init reac_ring_free \
+		reac_ring_readable reac_ring_writable reac_ring_write reac_ring_read_planar \
+		reac_ring_trim ;;
+	ingest) echo transport/src/reac_pacer.c src/reac_ctrl.c src/reac_master.c \
+		src/reac_master_fsm.c :: \
+		reac_pacer_rx_ingest pev_push note_transition identity_write_begin \
+		identity_write_end sync_published_box reac_ctrl_classify_box_frame \
+		reac_master_has_box reac_master_peer_accepts reac_master_forget_box \
+		reac_master_set_box rebuild_grant_sweep reset_control_cadence enter_probing \
+		enter_granting reac_master_regrant reac_master_identity_answered \
+		enter_established grant_delivered scene_transfer_ready hold_join apply_edge \
+		release_held_join reac_master_rx reac_master_fsm_classify reac_master_fsm_step ;;
+	tap) echo transport/src/reac_tap.c :: \
+		reac_tap_survey_init reac_tap_survey_set_self stream_for resolve_by_role \
+		stream_fps resolve_by_frames note_model reac_tap_survey_frame ;;
 	*) echo "coverage.sh: no function list for harness '$1'" >&2; exit 2 ;;
 	esac
 }

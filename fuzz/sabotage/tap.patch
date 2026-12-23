@@ -1,0 +1,12 @@
+Breaks the check of fuzz/fuzz_tap.c:150 (the stream a frame is accepted into is its source's).
+Caught by the seed input "twelve-sources" of fuzz_tap.
+
+diff --git a/transport/src/reac_tap.c b/transport/src/reac_tap.c
+index 63aacf9..57578cf 100644
+--- a/transport/src/reac_tap.c
++++ b/transport/src/reac_tap.c
+@@ -67,3 +67,3 @@ static int stream_for(struct reac_tap_survey *s, const uint8_t src[6],
+ 	for (unsigned i = 0; i < s->n; i++)
+-		if (memcmp(s->stream[i].src, src, 6) == 0)
++		if (memcmp(s->stream[i].src, src, 5) == 0)
+ 			return (int)i;

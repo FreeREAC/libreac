@@ -479,6 +479,32 @@ static inline void identity_write_end(struct reac_pacer *p, unsigned s)
 	atomic_store_explicit(&p->identity_seq, s + 2, memory_order_relaxed);  /* even */
 }
 
+/* THE SEND TABLE FOLLOWS THE BOX. The master has just latched a box: when it is not the one
+ * the table was loaded for, the table becomes that box's, and the grant sweep is built again
+ * from it. Called after BOTH steps that latch a box, on the pacer thread: the frame that
+ * brings a join (reac_pacer_rx_ingest) and the slot that takes a join the master had held
+ * (reac_pacer_master_step). So no grant goes out between the latch and this: neither the
+ * sweep nor the scene of a box ever carries a value set on another. A master with no box
+ * keeps the last box's table, which is that box's own when it comes back. */
+static void headamp_follow_box(struct reac_pacer *p)
+{
+	const uint64_t mac48 = reac_mac48_pack(p->master.box_mac);
+
+	if (!mac48 || mac48 == p->headamp_mac)
+		return;
+	p->headamp_mac = mac48;
+	reac_headamp_bank_load(&p->headamp_bank, mac48, &p->headamp);
+	reac_master_set_headamp_src(&p->master, &p->headamp);
+}
+
+enum reac_master_emit reac_pacer_master_step(struct reac_pacer *p, uint16_t *counter,
+                                             int *tmpl_idx)
+{
+	const enum reac_master_emit emit = reac_master_next(&p->master, counter, tmpl_idx);
+	headamp_follow_box(p);
+	return emit;
+}
+
 static void sync_published_box(struct reac_pacer *p)
 {
 	/* THE BOX'S OWN MAC, mirrored on its own atomic (reac.box.mac). Taken from
@@ -697,6 +723,7 @@ void reac_pacer_rx_ingest(struct reac_pacer *p, const uint8_t *frame, size_t len
 	enum reac_master_state from = p->master.state;
 	int changed = reac_master_rx(&p->master, ev, parsed.src,
 	                             ev == REAC_M_RX_BOX_JOIN ? frame + 18 : NULL);
+	headamp_follow_box(p);
 	sync_published_box(p);   /* a BYE / MAC-change drop forgets the box here */
 
 	/* presence GAINED edge (LOST decays in the per-slot path) */
@@ -1191,15 +1218,17 @@ int reac_pacer_health_poll(struct reac_pacer *p, uint64_t now_ns,
  * emit (reac_headamp_tx_next clears dirty flags + walks the re-assert sweep), so
  * it must stay single-writer on that thread — a second writer from the loop
  * thread would race the sweep cursor and the dirty bitmap. Instead the loop
- * thread PACKS its change into one 32-bit word and pushes it through this SPSC
- * ring; the RT thread drains + applies it via reac_headamp_tx_set (still the sole
- * writer of the table). One atomic word per command means the RT reader can never
- * observe a torn (ch,param,value). Same lock-free idiom as the event ring, roles
+ * thread PACKS its change into one 64-bit word and pushes it through this SPSC
+ * ring; the RT thread drains + applies it (still the sole writer of the tables).
+ * One atomic word per command means the RT reader can never observe a torn
+ * (box,ch,param,value). Same lock-free idiom as the event ring, roles
  * reversed (loop = producer, pacer = consumer). */
 
-int reac_pacer_headamp_set(struct reac_pacer *p, uint8_t ch, uint8_t param,
-                           uint8_t value)
+int reac_pacer_headamp_set(struct reac_pacer *p, uint64_t mac48, uint8_t ch,
+                           uint8_t param, uint8_t value)
 {
+	if (!mac48 || !reac_headamp_cell_ok(ch, param, value))
+		return -1;
 	uint32_t h = atomic_load_explicit(&p->ha_cmd_head, memory_order_relaxed);
 	uint32_t t = atomic_load_explicit(&p->ha_cmd_tail, memory_order_acquire);
 	if (h - t >= REAC_HEADAMP_CMD_RING) {
@@ -1210,7 +1239,7 @@ int reac_pacer_headamp_set(struct reac_pacer *p, uint8_t ch, uint8_t param,
 		return 0;
 	}
 	atomic_store_explicit(&p->ha_cmd[h % REAC_HEADAMP_CMD_RING],
-	                      reac_headamp_pack(ch, param, value),
+	                      reac_headamp_pack(mac48, ch, param, value),
 	                      memory_order_relaxed);
 	/* Release: publish the cell store before the consumer can observe the new
 	 * head index (pairs with the acquire load in the drain below). */
@@ -1226,22 +1255,35 @@ int reac_pacer_headamp_drain(struct reac_pacer *p)
 		uint32_t h = atomic_load_explicit(&p->ha_cmd_head, memory_order_acquire);
 		if (t == h)
 			break;
-		uint32_t w = atomic_load_explicit(&p->ha_cmd[t % REAC_HEADAMP_CMD_RING],
+		uint64_t w = atomic_load_explicit(&p->ha_cmd[t % REAC_HEADAMP_CMD_RING],
 		                                  memory_order_relaxed);
 		atomic_store_explicit(&p->ha_cmd_tail, ++t, memory_order_release);
+		uint64_t mac48;
 		uint8_t ch, param, value;
-		reac_headamp_unpack(w, &ch, &param, &value);
-		/* reac_headamp_tx_set validates (ch/param/value) and silently rejects a
-		 * bad triple, arms the table, and marks the cell dirty so the change goes
-		 * out as an edge on the next eligible FILLER slot, then re-asserts. Pure
-		 * array writes — no alloc, no syscall — RT-safe. */
-		reac_headamp_tx_set(&p->headamp, ch, param, value);
+		reac_headamp_unpack(w, &mac48, &ch, &param, &value);
+		/* TO THE BOX IT WAS MADE FOR. Its values change whether it is here or not;
+		 * the send table changes only when it is the table of that box.
+		 * reac_headamp_tx_set arms the table and marks the cell dirty so the change
+		 * goes out as an edge on the next eligible FILLER slot, then re-asserts.
+		 * Pure array writes — no alloc, no syscall — RT-safe. */
+		reac_headamp_bank_set(&p->headamp_bank, mac48, ch, param, value);
+		if (mac48 == p->headamp_mac)
+			reac_headamp_tx_set(&p->headamp, ch, param, value);
 		applied++;
 	}
 	if (applied)
 		atomic_fetch_add_explicit(&p->ha_cmd_applied, (uint64_t)applied,
 		                          memory_order_relaxed);
 	return applied;
+}
+
+void reac_pacer_headamp_start(struct reac_pacer *p, const struct reac_headamp_bank *from)
+{
+	static const struct reac_headamp_bank none;
+	p->headamp_bank = from ? *from : none;
+	p->headamp_mac = 0;
+	reac_headamp_tx_init(&p->headamp);
+	reac_headamp_bank_load(&p->headamp_bank, 0, &p->headamp);
 }
 
 /* ---- live rate re-establish (2026-08-26-reac-runtime-config) --------- */
@@ -1712,7 +1754,7 @@ static void *pacer_loop(void *arg)
 		 * (probe / grant / chanmap / announce) when the sequence calls for it. */
 		uint16_t counter;
 		int tmpl_idx;
-		enum reac_master_emit emit = reac_master_next(&p->master, &counter, &tmpl_idx);
+		enum reac_master_emit emit = reac_pacer_master_step(p, &counter, &tmpl_idx);
 		frame[REAC_HDR_COUNTER_OFF]     = (uint8_t)(counter & 0xFF);
 		frame[REAC_HDR_COUNTER_OFF + 1] = (uint8_t)((counter >> 8) & 0xFF);
 		reac_master_stamp(&p->master, frame, emit, tmpl_idx);
@@ -2138,14 +2180,11 @@ int reac_pacer_open(struct reac_pacer *p, const struct reac_pacer_cfg *cfg)
 	reac_master_init(&p->master, p->src, &ccfg_buf, cfg->fps);
 
 	/* MASTER head-amp DMX send table. Off unless the caller passes at
-	 * least one setting: an all-unset table's next() always returns 0, so the
+	 * least one cell: an all-unset table's next() always returns 0, so the
 	 * downstream stays byte-identical to a no-head-amp master. Loaded here (before
-	 * the pacer thread starts) so the table is single-writer from the RT thread on
+	 * the pacer thread starts) so the tables are single-writer from the RT thread on
 	 * — no cross-thread mutation, no race with establishment. */
-	reac_headamp_tx_init(&p->headamp);
-	for (int i = 0; i < cfg->n_headamps; i++)
-		reac_headamp_tx_set(&p->headamp, cfg->headamps[i].ch,
-		                    cfg->headamps[i].param, cfg->headamps[i].value);
+	reac_pacer_headamp_start(p, cfg->headamps);
 	/* The re-assert cadence, converted from seconds to FRAMES at this wire rate
 	 * (docs/HEADAMP-REASSERT-POLICY.md). The table counts silent slots, not time,
 	 * so the period is rate-relative and has to be re-stated whenever the pace

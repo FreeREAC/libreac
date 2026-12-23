@@ -40,6 +40,7 @@
 #include <reac/reac_master.h>
 #include <reac/reac_disco.h>
 #include <reac/reac_headamp_tx.h>
+#include <reac/reac_headamp_bank.h>
 #include <reac/reac_clock.h>
 #include <reac/reac_arbitration.h>  /* enum reac_pace_source: what a segment PUBLISHES */
 #include <reac/reac_cfg.h>   /* enum reac_rate_refuse, REAC_RATE_ALL_BITS */
@@ -235,9 +236,9 @@ struct reac_pacer_event {
  * per-channel phantom/pad/sens prop on the master node; the PipeWire main-loop
  * prop handler enqueues the change here and the RT pacer thread drains + applies
  * it. SPSC, opposite direction from the event ring: PRODUCER = main loop,
- * CONSUMER = the pacer thread. Each entry is a reac_headamp_pack()'d triple, so a
- * whole (ch,param,value) command is one atomic word and the RT reader can never
- * see a torn triple. 64 slots absorbs a controller pushing a full desk's worth of
+ * CONSUMER = the pacer thread. Each entry is a reac_headamp_pack()'d command, so the
+ * whole of it (box,ch,param,value) is one atomic word and the RT reader can never
+ * see a torn one. 64 slots absorbs a controller pushing a full desk's worth of
  * head-amp state in one gesture faster than the pacer drains one per slot. */
 #define REAC_HEADAMP_CMD_RING 128  /* power of two */
 
@@ -255,11 +256,11 @@ struct reac_pacer_cfg {
 	const uint8_t *src_mac;   /* our master MAC (Roland OUI); NULL -> a stand-in */
 	struct reac_console_cfg console;  /* box I/O advertised downstream; a zero
 	                                   * out_channels -> the S-1608 default */
-	/* Optional MASTER head-amp send table: the operator's per-channel
-	 * phantom/pad/sens, loaded into the DMX re-assert scheduler at open. NULL/0 ->
-	 * the head-amp overlay is entirely off and the downstream is unchanged. */
-	const struct reac_headamp_setting *headamps;
-	int n_headamps;
+	/* Optional MASTER head-amp values: per-channel phantom/pad/sens, those of
+	 * each box known from before and those of every box, copied at open. NULL or
+	 * empty -> nothing is overlaid until a controller sets a cell, and the
+	 * downstream is unchanged. */
+	const struct reac_headamp_bank *headamps;
 	/* Clock discipline (#75). 0 (the default) = the pacer advances its deadline by
 	 * the fixed nominal period exactly as it always has — no discipline object is
 	 * consulted, no reference is read, and the emission is byte- and
@@ -380,7 +381,13 @@ struct reac_pacer {
 	 * Must be allocation-free and non-blocking: this fires on the RT path. */
 	void  *session_ctx;
 	void (*on_session)(void *ctx, const uint8_t mac[6], unsigned session);
-	struct reac_headamp_tx headamp;  /* MASTER head-amp DMX send (off unless set) */
+	struct reac_headamp_tx headamp;  /* MASTER head-amp DMX send (off unless set):
+	                                  * the table of the box headamp_mac */
+	/* THE VALUES OF EVERY BOX THIS SEGMENT HAS HAD (reac_headamp_bank.h). `headamp`
+	 * is loaded from it when the master latches a box that is not the one it was
+	 * loaded for, before that box's grant leaves. PACER-THREAD-ONLY once running. */
+	struct reac_headamp_bank headamp_bank;
+	uint64_t headamp_mac;            /* packed; 0 = no box yet, the cells of every box */
 	struct reac_handle *handle;      /* the segment; NULL if not open (reac_handle.h) */
 	int ifindex;
 	long period_ns;                  /* 1e9 / fps */
@@ -517,11 +524,11 @@ struct reac_pacer {
 	/* Live head-amp command ring: producer = PipeWire main loop
 	 * (reac_pacer_headamp_set), consumer = the RT pacer thread
 	 * (reac_pacer_headamp_drain). Each cell is a reac_headamp_pack()'d
-	 * (ch,param,value) — one atomic word, no torn triple. The pacer thread
-	 * remains the SOLE writer of the head-amp TABLE (it applies drained commands
-	 * via reac_headamp_tx_set), so the emit path (reac_headamp_tx_next) needs no
+	 * (box,ch,param,value) — one atomic word, never torn. The pacer thread
+	 * remains the SOLE writer of the head-amp TABLES (it applies drained commands
+	 * to the box they name), so the emit path (reac_headamp_tx_next) needs no
 	 * lock and stays RT-safe. */
-	_Atomic uint32_t ha_cmd[REAC_HEADAMP_CMD_RING];
+	_Atomic uint64_t ha_cmd[REAC_HEADAMP_CMD_RING];
 	_Atomic uint32_t ha_cmd_head, ha_cmd_tail;  /* free-running u32 indices */
 	_Atomic uint64_t ha_cmd_drops;              /* commands dropped (ring full) */
 	_Atomic uint64_t ha_cmd_applied;            /* commands drained + applied (diag) */
@@ -671,19 +678,42 @@ int  reac_pacer_log_drain(struct reac_pacer *p, FILE *out);
 
 /* LIVE head-amp control. PRODUCER side — call from the PipeWire main
  * loop (the node's prop handler). Enqueues one per-channel (ch,param,value)
- * change for the RT pacer thread to apply to the head-amp send table, so an
+ * change of ONE BOX for the RT pacer thread to apply to that box's values, so an
  * external controller can drive the box preamps at runtime (mixer knob -> prop ->
- * real box). Master-role only (a slave never SENDS head-amp). Non-blocking and
- * lock-free: it packs the triple into one atomic word and pushes it into the
- * SPSC command ring — no syscall, no lock, safe to call from the loop thread.
- * Returns 1 if queued, 0 if the ring was full (the change is dropped; the DMX
- * re-assert would carry a later value anyway). */
-int  reac_pacer_headamp_set(struct reac_pacer *p, uint8_t ch, uint8_t param,
-                            uint8_t value);
+ * real box). `mac48` is the box the controller means (reac_pacer_box_mac48). When
+ * another box has the segment by the time the command is applied, it changes the
+ * values of the box it names and nothing is sent to the one that is there.
+ * Master-role only (a slave never SENDS head-amp). Non-blocking and lock-free: one
+ * atomic word into the SPSC command ring — no syscall, no lock, safe to call from
+ * the loop thread.
+ * Returns 1 if queued, 0 if the ring was full (nothing is queued; the caller may
+ * try again), -1 if the command names no box (mac48 0) or a cell no table holds. */
+int  reac_pacer_headamp_set(struct reac_pacer *p, uint64_t mac48, uint8_t ch,
+                            uint8_t param, uint8_t value);
+
+/* The values a master starts with. reac_pacer_open calls it; exposed so an offline
+ * test starts from the same state.
+ *
+ * Before: the pacer thread does not run; `from` may be NULL (none).
+ * After:  the bank is a copy of `from` and the send table holds the cells of every
+ *         box, which is what a master with no box yet has. */
+void reac_pacer_headamp_start(struct reac_pacer *p, const struct reac_headamp_bank *from);
+
+/* The master's step for one slot: reac_master_next, and the head-amp table of the box it
+ * may have latched. A join that comes before the opening transfer is over waits in the
+ * master and is taken in here, on no frame at all.
+ *
+ * Before: called once a slot, before the slot's frame is stamped.
+ * After:  the return value, *counter and *tmpl_idx are reac_master_next's; the send table
+ *         is the one of the box the master holds.
+ * PACER-THREAD-ONLY in production; exposed so an offline test runs the loop's own step. */
+enum reac_master_emit reac_pacer_master_step(struct reac_pacer *p, uint16_t *counter,
+                                             int *tmpl_idx);
 
 /* CONSUMER side — drain every queued live head-amp command and apply it to the
- * send table via reac_headamp_tx_set (arming the table + marking each cell dirty
- * so the change goes out as an edge, then re-asserts). The RT pacer thread calls
+ * values of the box it names; when that box is the one the send table is for, to
+ * the send table too via reac_headamp_tx_set (arming the table + marking each cell
+ * dirty so the change goes out as an edge, then re-asserts). The RT pacer thread calls
  * this once per slot; it is exposed so the offline test can drive the same
  * apply path without the RT thread. Returns the number of commands applied.
  * PACER-THREAD-ONLY in production (it is the sole writer of the head-amp table). */

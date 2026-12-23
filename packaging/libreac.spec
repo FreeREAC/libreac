@@ -10,7 +10,7 @@ Version:        1.12.3
 # LIBREAC_SOVERSION in include/reac/reac.h is the one definition: tests/conformance-packaging.sh
 # holds sover to it, and tests/conformance-soname.sh reads the built objects in %%check.
 %global sover 1
-Release:        1%{?dist}
+Release:        %{?omx_build}%{!?omx_build:1}%{?dist}
 Summary:        Roland REAC wire-format core (validate, counter, 24-bit decode/encode, capture)
 
 License:        GPL-3.0-or-later
@@ -48,6 +48,9 @@ Summary:        The REAC transport layer: sockets, pacer, RT threads, VLAN scan 
 # The libreac of this very build: the two ship from one source, and the soname (1 for both) no
 # longer tells one release from another.
 Requires:       %{name}%{?_isa} = %{version}-%{release}
+# struct reac_pacer grew, and its caller allocates it: a reac-pw built before that would run
+# against this library and have it write past the end of its memory.
+Conflicts:      reac-pw < 1.0.46
 
 %description -n libreac-transport
 libreac-transport is the REAC transport layer: AF_PACKET frame RX/TX over a lock-free
