@@ -62,6 +62,26 @@ rest of the reader's buffer past each reply with error messages it never sent, s
 runs past the bytes read answers an error the harness can see instead of whatever was there.
 The source is unchanged; the three fuzz builds each have an object of it with the renames.
 
+### The transport harnesses
+
+Three more harnesses drive the frame readers of libreac-transport. They link the transport
+sources as they are (`make fuzz-transport`), are fuzzed from their seeds by
+`make fuzz-transport-run FUZZ_TIME=60`, and state their properties in their header comments.
+
+| Harness | Reader it feeds | Input |
+| --- | --- | --- |
+| `fuzz_rx` | the gate and the feed of the receive loop (`transport/src/reac_rx.c`) and the ring behind them (`transport/src/reac_ring.c`) | a stream, a ring size, then frames, peers named by the caller and reads of the ring |
+| `fuzz_ingest` | `reac_pacer_rx_ingest` (`transport/src/reac_pacer.c`) and the establishment machine it drives (`src/reac_master.c`) | frames, and the slots that pass between them |
+| `fuzz_tap` | `reac_tap_survey_frame` (`transport/src/reac_tap.c`) | whether the tap knows its own MAC, then frames with the time since the one before |
+
+`fuzz_rx` includes `reac_rx.c` to reach its two static functions, and makes the calls the
+loop makes on each frame in the loop's order; the loop's own counter bookkeeping reads a
+socket and is not driven. `reac_pacer_rx_ingest` reads the monotonic clock to pace its
+discovery log; no property of `fuzz_ingest` depends on it.
+
+These three do not carry mutant records, sabotage patches or a coverage floor yet:
+`make fuzz-records`, `make fuzz-sabotage` and `make fuzz-cov` do not cover them.
+
 ### What each harness checks
 
 Beyond "no crash, no sanitizer report", each harness states properties of the code it drives.
