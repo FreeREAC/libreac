@@ -131,6 +131,11 @@ static int real_setopt(int fd, int level, int optname, const void *val, socklen_
 	return setsockopt(fd, level, optname, val, len);
 }
 
+int reac_etf_bypass(int fd, int on)
+{
+	return setsockopt(fd, SOL_PACKET, PACKET_QDISC_BYPASS, &on, sizeof on) < 0 ? -errno : 0;
+}
+
 enum reac_etf_refusal reac_etf_socket_arm(int fd, int tai_offset_s,
                                           reac_etf_setopt_fn setopt)
 {

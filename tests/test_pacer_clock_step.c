@@ -16,8 +16,9 @@
  * frame one delta before its launch time. What is judged is the WIRE: when each frame left,
  * and with which counter.
  *
- * Arms: A control, no step. B set back. D set forward. E set back twice. F set back by
- * less than a lead. */
+ * Arms: A control, no step. B set back, nobody renews the queue. C set back, the queue
+ * renewed, and a renewal that answers another hold. D set forward. E set back twice.
+ * F set back by less than a lead. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -55,9 +56,12 @@ static const char *arm = "?";
 
 /* ---- the machine ----------------------------------------------------------- */
 
+enum { RENEW_THIS = 1, RENEW_OTHER };  /* which hold the pacer is told about */
+
 struct action {
 	uint64_t at;                   /* monotonic, from the start of the run */
 	int64_t  step;                 /* added to the system clock */
+	int      renew;                /* the queue is replaced and the pacer told: RENEW_* */
 };
 
 static struct {
@@ -73,6 +77,7 @@ static struct {
 	uint64_t last;                 /* the last launch time released */
 	int      bypass;
 	unsigned refused;
+	uint32_t hold;                 /* reac_pacer_launch_queue_stale at the renewal */
 	/* the wire */
 	uint64_t frames, wire_last, gap_max, gap_max_at;
 	uint64_t gap_min;
@@ -141,6 +146,12 @@ static void act_run(void)
 {
 	const struct action *a = &M.act[M.i_act++];
 	M.tai_off += a->step;
+	if (a->renew) {
+		M.hold = reac_pacer_launch_queue_stale(M.p);
+		M.qn = 0;
+		M.last = 0;
+		reac_pacer_launch_queue_renewed(M.p, a->renew == RENEW_OTHER ? M.hold + 1 : M.hold);
+	}
 }
 
 static void advance(uint64_t to)
@@ -331,8 +342,9 @@ int main(void)
 		run("B back 3 s", a, 1, 6 * SEC);
 		CHK(M.gap_max <= 2 * PERIOD + 50000, "the longest gap is %llu ns, at %llu ms",
 		    (unsigned long long)M.gap_max, (unsigned long long)(M.gap_max_at / MS));
-		CHK(M.frames >= 47970, "%llu frames in 6 s", (unsigned long long)M.frames);
-		CHK(M.old <= LEAD_SLOTS + 1, "%u old frames", M.old);
+		CHK(M.frames >= 47970 && M.frames <= 47990, "%llu frames in 6 s",
+		    (unsigned long long)M.frames);
+		CHK(M.old >= LEAD_SLOTS - 3 && M.old <= LEAD_SLOTS, "%u old frames", M.old);
 		CHK(M.old_at < 4 * SEC + 5 * MS, "the last one at %llu ms",
 		    (unsigned long long)(M.old_at / MS));
 		CHK(M.refused == 0, "%u refused", M.refused);
@@ -341,6 +353,31 @@ int main(void)
 		    (unsigned long long)(M.direct_last / MS));
 		CHK(strstr(said, "system clock was set back by 3.00") != NULL, "said: %s", said);
 		CHK(strstr(said, "launch times are used again") != NULL, "said: %s", said);
+	}
+	{
+		static const struct action a[] = {
+			{ .at = 1 * SEC + 70000, .step = -3 * (int64_t)SEC },
+			{ .at = 1 * SEC + 80 * MS, .renew = RENEW_THIS },
+		};
+		run("C back 3 s, queue renewed", a, 2, 6 * SEC);
+		CHK(M.hold == 1, "the queue reads as stale while it is held");
+		CHK(M.old == 0, "%u old frames", M.old);
+		CHK(M.gap_max <= 2 * PERIOD + 50000, "the longest gap is %llu ns, at %llu ms",
+		    (unsigned long long)M.gap_max, (unsigned long long)(M.gap_max_at / MS));
+		CHK(M.frames >= 47950, "%llu frames in 6 s", (unsigned long long)M.frames);
+		CHK(M.refused == 0, "%u refused", M.refused);
+		CHK(M.direct_last < 1 * SEC + 85 * MS, "last direct %llu ms",
+		    (unsigned long long)(M.direct_last / MS));
+	}
+	{
+		static const struct action a[] = {
+			{ .at = 1 * SEC + 70000, .step = -3 * (int64_t)SEC },
+			{ .at = 1 * SEC + 80 * MS, .renew = RENEW_OTHER },
+		};
+		run("C renewal of another hold", a, 2, 3 * SEC);
+		CHK(M.hold == 1 && M.launched_last < 1 * SEC + 5 * MS,
+		    "it does not end this hold (last launch %llu ms)",
+		    (unsigned long long)(M.launched_last / MS));
 	}
 	{
 		static const struct action a[] = { { .at = 1 * SEC + 70000, .step = 3 * (int64_t)SEC } };

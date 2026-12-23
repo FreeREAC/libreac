@@ -203,6 +203,10 @@ enum reac_pacer_evkind {
 	                          * applied ppm*1000 LE int32, blk[4..]=device label.
 	                          * ONLY ever pushed when following is ENABLED —
 	                          * with the knob unset the transcript is unchanged.   */
+	REAC_PEV_LAUNCH_QUEUE,   /* the etf queue and the system clock: a=1 the clock was
+	                          * set back and the pacer times its own frames,
+	                          * blk[0..7]=by how many ns, LE; a=0 launch times are in
+	                          * use again, b=1 because the queue was renewed.       */
 };
 
 /* Cause codes for REAC_PEV_STATE blk[0]: 0..3 = the reac_master_rx_event that
@@ -923,6 +927,43 @@ enum reac_pacer_backend reac_pacer_backend(const struct reac_pacer *p);
  * The string is static storage owned by the library; the caller copies or prints
  * it and never frees it. */
 const char *reac_pacer_backend_refusal(const struct reac_pacer *p);
+
+/* ---- THE SYSTEM CLOCK WAS SET BACK (docs/ETF-PACING.md) ----------------------
+ *
+ * Launch times are CLOCK_TAI, which follows every set of the system time, and the etf
+ * queue refuses one that is earlier than the last it released. So after the clock is set
+ * back the queue takes nothing until the clock has caught up. The pacer then sends past
+ * the queue and times its own frames, and goes back to launch times by itself.
+ *
+ * THE OLD FRAMES ARE NOT HARMLESS. The frames of one lead (20 at 8000 fps and the default
+ * lead) stay in the queue, and leave when their launch times come round again: once, in
+ * the cadence, with the counter, the audio and the control block they were given before
+ * the clock was set. A head-amp record among them puts its old value back on the box, and
+ * the newer value is not sent again, because the master asserts a value once. What a
+ * stagebox makes of a counter that goes back is not measured.
+ *
+ * So whoever put the etf queue on the device replaces it, which drops those frames and
+ * makes launch times usable at once:
+ *
+ *     uint32_t hold = reac_pacer_launch_queue_stale(p);
+ *     if (hold && reac_etf_qdisc_install(ifindex, 0) == 0)
+ *             reac_pacer_launch_queue_renewed(p, hold);
+ *
+ * The library does not do it: it needs CAP_NET_ADMIN and it waits for the kernel. */
+
+/* Does the queue refuse? 0 while it is usable, or not in use; otherwise the number of this
+ * hold. Read it BEFORE the queue is replaced.
+ * WHO: any thread but a signal handler's, from reac_pacer_open to reac_pacer_close. One
+ * atomic read; a daemon asks in the loop that drains the pacer's log. */
+uint32_t reac_pacer_launch_queue_stale(const struct reac_pacer *p);
+
+/* The queue was replaced for `hold`, and is empty: use launch times again. The pacer
+ * ignores the number of any other hold, so a clock that is set twice is not answered with
+ * the queue of the first time.
+ * WHO: the thread that replaced the queue, after the install answered 0, from
+ * reac_pacer_open to reac_pacer_close. One thread, never the pacer's own. One atomic
+ * write; it does not wait for the pacer, which takes it in its next slot. */
+void reac_pacer_launch_queue_renewed(struct reac_pacer *p, uint32_t hold);
 
 /* ---- THE HARDWARE LAUNCH'S INSTRUMENT OF RECORD (docs/ETF-PACING.md) ---------
  *

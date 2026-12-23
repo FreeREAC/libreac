@@ -220,7 +220,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		 * input: other-declaration
 		 * mutant: src/reac_master.c:824 `ev == REAC_M_RX_BOX_JOIN && m->state == REAC_M_GRANTING` -> `ev == REAC_M_RX_BOX_BYE`
 		 * input: other-goodbye
-		 * mutant: transport/src/reac_pacer.c:621 `from_ours &&` -> ``
+		 * mutant: transport/src/reac_pacer.c:633 `from_ours &&` -> ``
 		 * input: other-identity
 		 */
 		if (bound && !held_same(&before, &after))
@@ -237,11 +237,11 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		/* contract: include/reac/reac_headamp_bank.h (a cell belongs to the box it was
 		 * set on; a box with none is sent the ones set for every box). A box is
 		 * latched by a frame, or by the slot that takes a join the master had held.
-		 * mutant: transport/src/reac_pacer.c:496 `headamp_follow_box(p);` -> ``
+		 * mutant: transport/src/reac_pacer.c:508 `headamp_follow_box(p);` -> ``
 		 * input: swap-held
-		 * mutant: transport/src/reac_pacer.c:718 `headamp_follow_box(p);` -> ``
+		 * mutant: transport/src/reac_pacer.c:730 `headamp_follow_box(p);` -> ``
 		 * input: established
-		 * mutant: transport/src/reac_pacer.c:485 `mac48 == p->headamp_mac` -> `p->headamp_mac`
+		 * mutant: transport/src/reac_pacer.c:497 `mac48 == p->headamp_mac` -> `p->headamp_mac`
 		 * input: another-box
 		 * mutant: src/reac_headamp_bank.c:12 `b->box[i].mac48 == mac48` -> `1`
 		 * input: another-box
