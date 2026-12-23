@@ -5,6 +5,7 @@
 #define _GNU_SOURCE
 #endif
 #include <reac/transport/reac_slave.h>
+#include <reac/transport/reac_pacer.h>   /* the ring guard's bounds */
 #include "reac_handle_priv.h"
 #include <reac/transport/reac_rt.h>
 #include <reac/reac_ctrl.h>
@@ -580,36 +581,68 @@ struct reac_slave_slot reac_slave_pick_slot(struct reac_slave *s,
 }
 
 /* Build the frame a picked slot names into `frame`; returns its length, 0 for
- * NONE. A control block the row does not emit (the NAME halves on a row named by
- * its selector) falls back to the audio FILLER, so a slot is never empty. The
- * config announce and the NAME halves carry no audio; the cold-connect records
- * ride over live input audio, as a real box's do. */
+ * NONE. THE INPUTS' AUDIO IS IN EVERY FRAME, and a control frame is that frame
+ * with its control block laid over it: a control frame takes the slot of an audio
+ * frame, so the samples of that slot have no other frame to go in. A real box does
+ * the same - in the captures its heartbeat, its config announce and its NAME
+ * halves carry the running signal. A control block the row does not emit (the NAME
+ * halves on a row named by its selector) leaves the audio frame, so a slot is never
+ * empty. */
 static size_t slave_emit_slot(struct reac_slave *s, const struct reac_slave_slot *sl,
                               uint8_t *frame, uint16_t counter, float *const *planar)
 {
-	size_t len = 0;
+	uint8_t ctl[2048];
+	size_t cl = 0;
 	switch (sl->kind) {
 	case REAC_SLAVE_SLOT_NONE:
 		return 0;
 	case REAC_SLAVE_SLOT_BOX_HB:
-		return reac_ctrl_build_box_hb(frame, s->fsm.master_mac, s->src, counter,
-		                              s->box_channels);
-	case REAC_SLAVE_SLOT_BLOCK: {
-		int no_audio = sl->block == REAC_BOX_BLOCK_CONFIG ||
-		               sl->block == REAC_BOX_BLOCK_IDENT_FIRST ||
-		               sl->block == REAC_BOX_BLOCK_IDENT_LAST;
-		len = slave_build_block(s, frame, sl->block, counter,
-		                        no_audio ? NULL : planar,
-		                        no_audio ? 0 : REAC_SAMPLES_PER_PKT);
-		if (len)
-			return len;
+		cl = reac_ctrl_build_box_hb(ctl, s->fsm.master_mac, s->src, counter,
+		                            s->box_channels);
 		break;
-	}
+	case REAC_SLAVE_SLOT_BLOCK:
+		cl = slave_build_block(s, ctl, sl->block, counter, NULL, 0);
+		break;
 	case REAC_SLAVE_SLOT_AUDIO:
 		break;
 	}
-	return reac_ctrl_build_upstream_filler(frame, s->fsm.master_mac, s->src, counter,
-	                                       s->box_channels, planar, REAC_SAMPLES_PER_PKT);
+	size_t len = reac_ctrl_build_upstream_filler(frame, s->fsm.master_mac, s->src, counter,
+	                                             s->box_channels, planar,
+	                                             REAC_SAMPLES_PER_PKT);
+	if (len && cl)   /* the type word and the 32-byte block, checksums included */
+		memcpy(frame + 16, ctl + 16, 2 + REAC_CTRL_BLOCK_LEN);
+	return len;
+}
+
+/* WHAT WAITS IN THE INPUT RING STAYS SHORT. The producer writes all the time; this thread
+ * takes 12 samples for a frame it sends, and nothing while the link is down, while it is
+ * muted after a grant and while it stays off the wire. Left alone the ring is full by the
+ * time the first frame goes out, and stays full: every input is late by the length of the
+ * ring, and the producer, which may only drop what is new, drops some in every cycle.
+ *
+ * While nothing is sent, all but the newest two bursts go: the depth the producer's own
+ * level loop holds, so the first late burst is no gap. While frames are sent the pacer's
+ * guard applies, with its bounds: it acts only when nothing holds the ring. The consumer
+ * moves the tail, so this belongs here and not to the producer. */
+static void keep_inputs_fresh(struct reac_slave *s, int sending)
+{
+	if (!s->tx_ring)
+		return;
+	uint32_t burst = atomic_load_explicit(&s->graph_quantum, memory_order_relaxed);
+	uint32_t high = reac_pacer_guard_high(burst / REAC_SAMPLES_PER_PKT) * REAC_SAMPLES_PER_PKT;
+	uint32_t target = high / 2;
+	if (!sending) {
+		if (burst && 2 * burst < target)
+			target = 2 * burst;
+		high = target;
+	}
+	uint32_t depth = reac_ring_readable(s->tx_ring);
+	uint32_t drop = reac_frame_ring_trim_count(depth, high, target);
+	if (!drop)
+		return;
+	reac_ring_trim(s->tx_ring, depth - drop);
+	if (sending)
+		atomic_fetch_add_explicit(&s->tx_trimmed, drop, memory_order_relaxed);
 }
 
 /* Emit one frame for the decision `d` on the wire. `bcast` = the broadcast dst
@@ -618,6 +651,8 @@ static void emit_decision(struct reac_slave *s, const struct reac_slave_decision
                           struct sockaddr_ll *bcast_sll, struct sockaddr_ll *uni_sll)
 {
 	static const uint8_t BCAST[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+
+	keep_inputs_fresh(s, d->emit != REAC_SLAVE_EMIT_NONE);
 
 	uint8_t frame[2048];
 	size_t len = 0;

@@ -34,11 +34,15 @@ LLVM_COV=${LLVM_COV:-llvm-cov}
 FLOOR=fuzz/coverage-floor.txt
 [ -f "$FLOOR" ] || { echo "coverage.sh: no $FLOOR" >&2; exit 2; }
 low=
+gone=
 dead=
 norec=
 
 # The functions each harness covers: what "every parser line the harness means to
 # cover" means, one list per harness. Static functions are matched by bare name.
+# A NAME THE REPORT DOES NOT HAVE turns this red: a function renamed or moved to a file
+# that is not listed leaves the count in silence, and the floor sees it only when the
+# rest of the harness has no lines to spare.
 funcs() {
 	case $1 in
 	decode) echo src/reac_decode.c src/reac_upstream.c src/reac.c :: \
@@ -77,8 +81,8 @@ funcs() {
 		pcap_source_close ;;
 	qdisc) echo transport/src/reac_etf_qdisc.c :: qdisc_dump qdisc_kind state_each \
 		reac_etf_qdisc_state stats_take2 stats_take1 stats_each reac_etf_qdisc_stats_read ;;
-	rx) echo transport/src/reac_rx.c transport/src/reac_ring.c :: \
-		gate_accepts feed_frame reac_rx_peer_reset next_pow2 reac_ring_init reac_ring_free \
+	rx) echo transport/src/reac_rx.c transport/src/reac_ring.c transport/src/reac_pow2.h :: \
+		gate_accepts feed_frame reac_rx_peer_reset reac_next_pow2 reac_ring_init reac_ring_free \
 		reac_ring_readable reac_ring_writable reac_ring_write reac_ring_read_planar \
 		reac_ring_trim ;;
 	ingest) echo transport/src/reac_pacer.c src/reac_ctrl.c src/reac_master.c \
@@ -105,9 +109,10 @@ for h in "$@"; do
 	bin=$B/fuzz_$h prof=$B/$h.profdata
 	echo "== fuzz_$h: $(ls fuzz/corpus/$h | wc -l) seed inputs"
 	# Name Regions Miss Cover Lines Miss Cover ...: keep the listed functions.
-	tot=$B/$h.covered
+	tot=$B/$h.covered miss=$B/$h.missing
+	: >"$miss"
 	"$LLVM_COV" report -show-functions "$bin" -instr-profile="$prof" $files |
-	awk -v want="$*" -v tot="$tot" '
+	awk -v want="$*" -v tot="$tot" -v miss="$miss" '
 		BEGIN { n = split(want, w, " "); for (i = 1; i <= n; i++) keep[w[i]] = 1 }
 		{ name = $1; sub(/^.*:/, "", name) }
 		(name in keep) && NF >= 10 {
@@ -115,11 +120,15 @@ for h in "$@"; do
 			lines += $5; missed += $6; seen[name] = 1
 		}
 		END {
-			for (k in keep) if (!(k in seen)) printf "  %-34s NOT FOUND in the report\n", k
+			for (k in keep) if (!(k in seen)) {
+				printf "  %-34s NOT FOUND in the report\n", k
+				print k > miss
+			}
 			printf "  %-34s lines %4d  missed %3d  %.2f%%\n", "TOTAL", lines, missed,
 			       lines ? 100 * (lines - missed) / lines : 0
 			print lines - missed > tot
 		}'
+	[ ! -s "$miss" ] || gone="$gone $h"
 	for f in "$@"; do
 		"$LLVM_COV" show "$bin" -instr-profile="$prof" -name-regex="^(.*:)?$f\$" $files \
 			2>/dev/null |
@@ -161,7 +170,8 @@ for h in "$@"; do
 done
 
 [ -z "$low" ] || echo "make fuzz-cov: RED -- below the coverage floor:$low"
+[ -z "$gone" ] || echo "make fuzz-cov: RED -- a listed function is not in the report:$gone"
 [ -z "$dead" ] || echo "make fuzz-cov: RED -- harness checks no seed reaches:$dead"
 [ -z "$norec" ] || echo "make fuzz-cov: RED -- harness checks with no mutant record:$norec"
-[ -z "$low$dead$norec" ] || exit 1
+[ -z "$low$gone$dead$norec" ] || exit 1
 echo "make fuzz-cov: every harness at or above its coverage floor, every check's guard reached and recorded"

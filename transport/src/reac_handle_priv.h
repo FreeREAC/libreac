@@ -34,6 +34,13 @@ struct reac_handle {
 	struct reac_etf_grid etf_grid;       /* the exact launch grid */
 	uint64_t             etf_refused;    /* frames the qdisc would not launch */
 	uint8_t              etf_first_code; /* SO_EE_CODE of the first refusal seen */
+	/* THE SYSTEM CLOCK WAS SET BACK (reac_pacer_launch_queue_stale). `etf_stale` is the
+	 * number of the hold in force, 0 for none, written by the pacer thread;
+	 * `etf_renewed` is the hold whose queue the daemon has replaced. */
+	_Atomic uint32_t     etf_stale;
+	_Atomic uint32_t     etf_renewed;
+	/* The daemon forbids the way past the queue (reac_pacer_launch_queue_bypass). */
+	_Atomic int          etf_no_bypass;
 	/* Why ETF is NOT running, when the DEFAULT asked for it and a precondition
 	 * was missing: a static phrase from reac_etf_refusal_name, never allocated.
 	 * NULL while ETF is running and while the operator asked for `thread`. The

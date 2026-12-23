@@ -4,12 +4,13 @@
 #
 # `make fuzz-checks-selftest`: THE FLOOR'S OWN GUARDS, EACH BROKEN ON PURPOSE BY INPUT.
 # fuzz/checks.awk and fuzz/coverage.sh decide what counts as a reached check; this feeds
-# them the three shapes they once read loosely and requires the strict answer. Needs no
+# them the four shapes they once read loosely and requires the strict answer. Needs no
 # clang. Sabotage it by undoing a guard in checks.awk or coverage.sh: a case goes red.
 #
 #   1. a brace-less loop nest above an `if`: the check's guard is the `if`, not a `for`
 #   2. a guard line llvm-cov shows with no count: checks.awk prints it as 0
 #   3. a blank count in a .checks file: coverage.sh reports the check as not reached
+#   4. a listed function the report does not have: coverage.sh is red and names the harness
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
@@ -65,5 +66,22 @@ case $out in
 *"every check's guard reached"*) red "coverage.sh claims every guard reached over a blank count" ;;
 esac
 
+# 4. A report with two of the three functions of the knock list, then with all of them.
+rows='a.c:reac_knock_init 1 0 100% 9 0 100% 1 0 100%
+a.c:reac_knock_heard 1 0 100% 9 0 100% 1 0 100%'
+echo 'BEGIN { print "fuzz/fuzz_knock.c:10:12:1:1:if (c)" }' >"$T/tree/fuzz/checks.awk"
+printf '#!/bin/sh\n[ "$1" != report ] || cat bin/rows\n' >"$T/tree/bin/llvm-cov"
+echo "$rows" >"$T/tree/bin/rows"
+if out=$(cd "$T/tree" && LLVM_COV=bin/llvm-cov sh fuzz/coverage.sh b knock 2>&1); then
+	red "coverage.sh passes a listed function that is not in the report: $out"
+fi
+case $out in
+*"a listed function is not in the report: knock"*) ;;
+*) red "coverage.sh does not name the harness whose function is missing: $out" ;;
+esac
+echo "a.c:reac_knock_step 1 0 100% 9 0 100% 1 0 100%" >>"$T/tree/bin/rows"
+out=$(cd "$T/tree" && LLVM_COV=bin/llvm-cov sh fuzz/coverage.sh b knock 2>&1) ||
+	red "coverage.sh is red over a report that has every listed function: $out"
+
 [ "$fail" -eq 0 ] || exit 1
-echo "fuzz-checks-selftest: loop nest, default arm and blank count all read strictly"
+echo "fuzz-checks-selftest: loop nest, default arm, blank count and missing function all read strictly"

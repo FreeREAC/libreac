@@ -286,6 +286,24 @@ unsigned reac_pacer_lead_us_resolve(const char *segment, const char *home,
 	return (unsigned)n;
 }
 
+uint32_t reac_pacer_launch_queue_stale(const struct reac_pacer *p)
+{
+	return p && p->handle ? atomic_load_explicit(&p->handle->etf_stale, memory_order_acquire) : 0;
+}
+
+void reac_pacer_launch_queue_renewed(struct reac_pacer *p, uint32_t hold)
+{
+	/* Release: the queue was replaced before this is seen. */
+	if (p && p->handle && hold)
+		atomic_store_explicit(&p->handle->etf_renewed, hold, memory_order_release);
+}
+
+void reac_pacer_launch_queue_bypass(struct reac_pacer *p, int allowed)
+{
+	if (p && p->handle)
+		atomic_store_explicit(&p->handle->etf_no_bypass, !allowed, memory_order_release);
+}
+
 const char *reac_pacer_backend_refusal(const struct reac_pacer *p)
 {
 	return (p && p->handle) ? p->handle->etf_refusal : NULL;
@@ -985,6 +1003,22 @@ int reac_pacer_log_drain(struct reac_pacer *p, FILE *out)
 			        ppm, steered, p->period_ns);
 			break;
 		}
+		case REAC_PEV_LAUNCH_QUEUE: {
+			uint64_t by = 0;
+			for (int i = 7; i >= 0; i--)
+				by = by << 8 | e.blk[i];
+			if (e.a)
+				fprintf(out, "reac-pacer: [%.6f] the system clock was set back by "
+				        "%.3f s: the etf queue refuses every launch time until the "
+				        "clock has caught up or the queue is renewed, so this "
+				        "master times its own frames until then\n", ts,
+				        (double)by / 1e9);
+			else
+				fprintf(out, "reac-pacer: [%.6f] launch times are used again: %s\n",
+				        ts, e.b ? "the etf queue was renewed"
+				                : "the system clock has caught up");
+			break;
+		}
 		case REAC_PEV_SIGHTING: {
 			/* MAIN THREAD: fold the sighting into the discovery table the sink node
 			 * publishes from. `owned` is decided HERE, against the master's current
@@ -1526,7 +1560,10 @@ long reac_pacer_clock_tick(struct reac_pacer *p, uint64_t now_ns)
 			continue;
 		uint64_t stamp = atomic_load_explicit(&p->clock_stamp_ns[s],
 		                                      memory_order_acquire);
-		if (stamp && now_ns - stamp < REAC_CLOCK_STALE_NS)
+		/* `now_ns` was read before the stamp, so a publisher that ran in between is
+		 * newer than it. That is fresh, not the age an unsigned difference makes of it. */
+		uint64_t apart = stamp > now_ns ? stamp - now_ns : now_ns - stamp;
+		if (stamp && apart < REAC_CLOCK_STALE_NS)
 			avail |= 1u << s;
 		/* Hand the publisher's inferred grade to the discipline (#77) before it
 		 * selects, so a structurally disqualified reference is skipped in the same
@@ -1609,6 +1646,18 @@ enum reac_pace_source reac_pacer_pace_source(const struct reac_pacer *p)
 
 /* ---- the RT pacer thread ------------------------------------------------ */
 
+/* Leave the etf queue, or go back to it, and say so: `hold` is the number of the hold
+ * that begins, 0 when one ends. Two of these per set of the system clock, never one per
+ * slot. A socket that refuses the option stays as it was, and the refused sends count. */
+static void pacer_launch_queue(struct reac_pacer *p, uint32_t hold, int renewed, uint64_t by_ns)
+{
+	uint8_t blk[32] = { 0 };
+	for (int i = 0; i < 8; i++)
+		blk[i] = (uint8_t)(by_ns >> (8 * i));
+	atomic_store_explicit(&p->handle->etf_stale, hold, memory_order_release);
+	pev_push(p, REAC_PEV_LAUNCH_QUEUE, hold != 0, (uint8_t)renewed, NULL, blk);
+}
+
 static void *pacer_loop(void *arg)
 {
 	struct reac_pacer *p = arg;
@@ -1649,10 +1698,19 @@ static void *pacer_loop(void *arg)
 	 *           launch time the kernel will release it at. Being late here costs
 	 *           lead, not cadence, until the lead is exhausted.
 	 *
+	 * THE SLEEP IS ON CLOCK_MONOTONIC FOR BOTH. CLOCK_TAI follows every set of the
+	 * system time, so an absolute sleep on it lasts for as long as the clock was set
+	 * back, and the wire is silent for all of it.
+	 *
 	 * Everything between the two is identical, which is the point: one pacer. */
 	struct reac_handle *h = p->handle;
-	const int etf = h && h->etf_on;
-	const clockid_t slotclk = etf ? CLOCK_TAI : CLOCK_MONOTONIC;
+	int etf = h && h->etf_on;      /* this slot's frame carries a launch time */
+	/* A HOLD: the clock was set back and the etf queue refuses every launch time. Not 0
+	 * while it lasts, and then the CLOCK_TAI hand-down at which the launch grid stopped. */
+	uint64_t etf_held = 0;
+	int etf_past = 0;                    /* the socket's PACKET_QDISC_BYPASS */
+	uint32_t etf_hold = 0;         /* how many holds there have been */
+	uint64_t etf_fill = 0;         /* slots that may still go out early, to fill a lead */
 	uint64_t deadline;
 	if (etf) {
 		/* Base the grid a full lead plus a slot into the future, so the very first
@@ -1675,12 +1733,56 @@ static void *pacer_loop(void *arg)
 	memset(sll.sll_addr, 0xFF, 6);  /* broadcast dst */
 
 	while (atomic_load_explicit(&p->running, memory_order_acquire)) {
-		struct timespec d = { deadline / 1000000000ull, deadline % 1000000000ull };
+		uint64_t wake = deadline;
+		if (etf_held) {
+			uint64_t tai = reac_etf_tai_ns();
+			int renewed = atomic_load_explicit(&h->etf_renewed, memory_order_acquire)
+			              == etf_hold;
+			if (renewed || tai >= etf_held) {
+				/* THE GRID GOES ON WHERE IT STOPPED when the clock has just come
+				 * round to it: the frames of the lead that were queued then are
+				 * leaving now, and the next launch time follows theirs. On an empty
+				 * queue it starts one slot from now instead, and the lead is filled
+				 * at once, so the wire does not wait for it. */
+				if (renewed || tai - etf_held > (uint64_t)p->period_ns) {
+					reac_etf_grid_rebase(&h->etf_grid,
+					                     tai + REAC_ETF_QDISC_DELTA_NS);
+					etf_fill = h->etf_lead_ns / (uint64_t)p->period_ns + 1;
+				}
+				deadline = h->etf_grid.launch_ns - h->etf_lead_ns;
+				etf_held = 0;
+				etf = 1;
+				pacer_launch_queue(p, 0, renewed, 0);
+			}
+		}
+		if (etf) {
+			/* A hand-down is never more than one slot away, unless the clock went
+			 * back. By less than a lead it is waited for: the frames that are queued
+			 * wait as well, none is lost and none overtakes another. By more, this
+			 * thread times the frames until launch times are valid again. */
+			uint64_t tai = reac_etf_tai_ns();
+			uint64_t ahead = deadline > tai ? deadline - tai : 0;
+			wake = mono_ns() + ahead;
+			if (ahead > h->etf_lead_ns + (uint64_t)p->period_ns) {
+				etf_held = deadline;
+				etf = 0;
+				pacer_launch_queue(p, ++etf_hold, 0, ahead);
+				wake = deadline = mono_ns();
+			}
+		}
+		/* Past the queue while it refuses, and only while the daemon allows it: a frame
+		 * that skips the queue skips the drop that keeps a port silent. */
+		int past = etf_held && !atomic_load_explicit(&h->etf_no_bypass, memory_order_acquire);
+		if (past != etf_past) {
+			(void)reac_etf_bypass(reac_handle_fd(p->handle), past);
+			etf_past = past;
+		}
+		struct timespec d = { wake / 1000000000ull, wake % 1000000000ull };
 		/* Re-arm the SAME absolute deadline if interrupted (belt-and-braces: all
 		 * signals are blocked on this thread). An EINTR return means the slot sleep
 		 * was cut short — sleeping again to the same absolute target keeps cadence;
 		 * just emitting would put a frame ahead of the beat. */
-		while (clock_nanosleep(slotclk, TIMER_ABSTIME, &d, NULL) == EINTR)
+		while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &d, NULL) == EINTR)
 			;
 
 		/* Bounded non-blocking RX drain: apply the box's frames to the FSM BEFORE
@@ -1739,7 +1841,11 @@ static void *pacer_loop(void *arg)
 		 * reac_pacer_apply_rate: this re-runs the FSM's own init at the new
 		 * fps, which is the internal re-establish the spec calls for — no
 		 * process restart, no new socket, the box simply re-enrolls. */
-		reac_pacer_rate_drain(p);
+		if (reac_pacer_rate_drain(p) && h && h->etf_on)
+			/* The launch grid counts in the new pace from this slot's launch time on.
+			 * With following on the discipline hands it each period, and without it
+			 * the grid would go on at the pace it was started with. */
+			reac_etf_grid_init(&h->etf_grid, p->fps, h->etf_grid.launch_ns);
 
 		/* Advance the master FSM by one frame; stamp the counter + control block.
 		 * This turns a plain audio FILLER into the right cdea/cfea control frame
@@ -1890,7 +1996,11 @@ static void *pacer_loop(void *arg)
 			deadline += (uint64_t)slot_ns;
 		}
 		uint64_t now = etf ? reac_etf_tai_ns() : mono_ns();
-		if (now > deadline) {
+		if (now <= deadline) {
+			etf_fill = 0;
+		} else if (etf_fill) {
+			etf_fill--;        /* filling a lead from empty: early, not late */
+		} else {
 			/* WE OVERSLEPT. What this branch does with the debt is the whole
 			 * difference between a clock master and a process that happens to
 			 * send packets.

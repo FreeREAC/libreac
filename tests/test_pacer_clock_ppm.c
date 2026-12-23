@@ -18,6 +18,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 static int fails;
 #define CHK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
@@ -47,8 +48,37 @@ int main(void)
 	CHK(published(p, 1e300) == INT_MAX);
 	CHK(published(p, 0.0) == 0);                     /* not measured yet */
 
+	/* A SAMPLE NEWER THAN THE PACER'S CLOCK READING IS FRESH. The pacer reads the clock and
+	 * then the stamp, so a publisher that runs in between is ahead of it by a little; read as
+	 * unsigned that was an age of centuries, and the reference was dropped for a tick. */
+	{
+		const uint64_t now = 1000ull * 1000000000ull;
+		static const struct { int64_t age; int fresh; } at[] = {
+			{ 1000000, 1 }, { 0, 1 }, { -1, 1 }, { -200000, 1 },
+			{ (int64_t)REAC_CLOCK_STALE_NS + 1, 0 }, { -(int64_t)REAC_CLOCK_STALE_NS - 1, 0 },
+		};
+		for (unsigned i = 0; i < sizeof at / sizeof at[0]; i++) {
+			memset(p, 0, sizeof *p);
+			p->clock_follow = 1;
+			p->fps = 8000;
+			p->period_ns = p->slot_period_ns = 125000;
+			reac_clock_disc_init(&p->clock, REAC_ROLE_MASTER, p->period_ns);
+			reac_pacer_clock_publish_graph(p, "alsa_input.pci-0000_00_1f.3", 0, 1.0,
+			                               (uint64_t)((int64_t)now - at[i].age), NULL);
+			for (unsigned k = 0; k < REAC_CLOCK_TICK_SLOTS; k++)
+				reac_pacer_clock_tick(p, now);
+			int used = p->clock.src == REAC_CLOCK_SRC_GRAPH;
+			if (used != at[i].fresh) {
+				fprintf(stderr, "FAIL a sample %lld ns old: in use %d, want %d\n",
+				        (long long)at[i].age, used, at[i].fresh);
+				fails++;
+			}
+		}
+	}
+
 	free(p);
 	if (fails) return 1;
-	printf("OK: the graph clock's ppm_milli saturates and refuses non-finite\n");
+	printf("OK: the graph clock's ppm_milli saturates and refuses non-finite, and a sample "
+	       "newer than the pacer's clock reading is fresh\n");
 	return 0;
 }
