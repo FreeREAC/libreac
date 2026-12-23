@@ -23,7 +23,10 @@
  *     one source, never one for the host itself, and never loses one;
  *   - a stream's width is a box width, and a stream once resolved to the desk or to
  *     a box is not unresolved again;
- *   - a new source heard on a unicast frame is a box. */
+ *   - a new source heard on a unicast frame is a box.
+ *
+ * Each property's comment records a mutant (a one-line change that makes the library
+ * wrong on purpose) and a seed of fuzz/corpus/tap on which the property stops it. */
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -108,35 +111,97 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 
 		const int r = reac_tap_survey_frame(&s, exact, len, now);
 
-		/* contract: include/reac/transport/reac_tap.h:147-157 */
+		/* contract: include/reac/transport/reac_tap.h:146-157
+		 * mutant: transport/src/reac_tap.c:72 `REAC_TAP_FULL` -> `REAC_TAP_FULL - 2`
+		 * input: twelve-sources
+		 * mutant: transport/src/reac_tap.c:79 `s->n++` -> `++s->n`
+		 * input: twelve-sources
+		 */
 		if (r < 0 ? (r != REAC_TAP_NOT_REAC && r != REAC_TAP_DUPLICATE &&
 		             r != REAC_TAP_FULL && r != REAC_TAP_SELF)
 		          : (unsigned)r >= s.n)
 			abort();
+		/* Seen is the REAC ethertype, no more and no less.
+		 * contract: include/reac/transport/reac_tap.h:118 (0x8819 frames offered)
+		 * mutant: transport/src/reac_tap.c:177 `!reac_frame_is_reac(frame, len)` -> `len < 14`
+		 * input: not-reac
+		 * mutant: transport/src/reac_tap.c:179 `s->frames_seen++;` -> ``
+		 * input: desk-and-twin
+		 */
 		if (s.frames_seen - seen0 != (uint64_t)is_reac)
 			abort();
+		/* The host's own frames are refused, and only when the tap was told its MAC.
+		 * contract: include/reac/transport/reac_tap.h:129-141
+		 * mutant: transport/src/reac_tap.c:188 `s->have_self` -> `0`
+		 * input: twelve-sources
+		 * mutant: transport/src/reac_tap.c:188 `s->have_self && ` -> ``
+		 * input: self-unset
+		 */
 		if ((r == REAC_TAP_SELF) != is_self)
 			abort();
+		/* The stream a frame is accepted into is its source's. The first record is the
+		 * sabotage patch fuzz/sabotage/tap.patch.
+		 * contract: include/reac/transport/reac_tap.h:146
+		 * mutant: transport/src/reac_tap.c:68 `memcmp(s->stream[i].src, src, 6)` -> `memcmp(s->stream[i].src, src, 5)`
+		 * input: twelve-sources
+		 * mutant: transport/src/reac_tap.c:77 `src, 6);` -> `src, 5);`
+		 * input: twelve-sources
+		 */
 		if (r >= 0 && memcmp(s.stream[r].src, exact + 6, 6) != 0)
 			abort();
-		/* The roster: bounded, never shrinking, the old streams where they were. */
+		/* The roster: bounded, never shrinking, one stream more at most.
+		 * mutant: transport/src/reac_tap.c:79 `(int)s->n++` -> `(int)(s->n += 2) - 2`
+		 * input: twelve-sources
+		 */
 		if (s.n > REAC_TAP_MAX_STREAMS || s.n < n0 || s.n > n0 + 1)
 			abort();
 		for (unsigned k = 0; k < n0; k++) {
+			/* The old streams stay where they were, the newcomer to a full roster
+			 * included.
+			 * contract: include/reac/transport/reac_tap.h:149
+			 * mutant: transport/src/reac_tap.c:71 `s->frames_overflow++;` -> `s->frames_overflow++; memcpy(s->stream[0].src, src, 6);`
+			 * input: twelve-sources
+			 */
 			if (memcmp(s.stream[k].src, src0[k], 6) != 0)
 				abort();
+			/* What a source proved to be, it stays.
+			 * contract: include/reac/transport/reac_tap.h:63-70 (only an unresolved
+			 * stream is resolved)
+			 * mutant: transport/src/reac_tap.c:89 `st->kind != REAC_TAP_STREAM_UNRESOLVED` -> `0`
+			 * input: box-then-announce
+			 * mutant: transport/src/reac_tap.c:125 `st->kind != REAC_TAP_STREAM_UNRESOLVED` -> `0`
+			 * input: desk-counter-jump
+			 */
 			if (kind0[k] != REAC_TAP_STREAM_UNRESOLVED && s.stream[k].kind != kind0[k])
 				abort();
 		}
 		if (s.n == n0 + 1) {
 			const struct reac_tap_stream *st = &s.stream[n0];
-			/* A new stream is this frame's source, not one already held, not us. */
+			/* A new stream is this frame's source, not one already held, not us, and
+			 * the frame is accepted into it.
+			 * contract: include/reac/transport/reac_tap.h:146-152
+			 * mutant: transport/src/reac_tap.c:67 `i < s->n` -> `i + 1 < s->n`
+			 * input: desk-and-twin
+			 * mutant: transport/src/reac_tap.c:267 `return idx;` -> `return REAC_TAP_NOT_REAC;`
+			 * input: twelve-sources
+			 */
 			if (known || is_self || r != (int)n0 || memcmp(st->src, exact + 6, 6) != 0)
 				abort();
-			/* contract: include/reac/reac.h (a box is an even 2 to 40 channels wide) */
+			/* contract: include/reac/reac.h (a box is an even 2 to 40 channels wide)
+			 * mutant: transport/src/reac_tap.c:209 `(unsigned)width` -> `(unsigned)width + 1`
+			 * input: twelve-sources
+			 * mutant: src/reac_upstream.c:29 `!reac_box_width_ok((int)nch)` -> `0`
+			 * input: three-wide
+			 */
 			if (st->channels < 2 || st->channels > 40 || (st->channels & 1))
 				abort();
-			/* contract: transport/src/reac_tap.c (a box unicasts its return) */
+			/* contract: include/reac/transport/reac_tap.h:151-152 (a unicast one mints a
+			 * box stream)
+			 * mutant: transport/src/reac_tap.c:208 `unicast ? REAC_TAP_STREAM_BOX : REAC_TAP_STREAM_UNRESOLVED` -> `REAC_TAP_STREAM_UNRESOLVED`
+			 * input: unverified
+			 * mutant: transport/src/reac_tap.c:208 `REAC_TAP_STREAM_BOX :` -> `REAC_TAP_STREAM_MASTER :`
+			 * input: twelve-sources
+			 */
 			if (memcmp(exact, BCAST, 6) != 0 && st->kind != REAC_TAP_STREAM_BOX)
 				abort();
 		}
