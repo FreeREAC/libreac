@@ -481,10 +481,11 @@ static inline void identity_write_end(struct reac_pacer *p, unsigned s)
 
 /* THE SEND TABLE FOLLOWS THE BOX. The master has just latched a box: when it is not the one
  * the table was loaded for, the table becomes that box's, and the grant sweep is built again
- * from it. Called right after the master's step, on the pacer thread, so no slot goes out
- * between the latch and this: neither the sweep nor the scene of a box ever carries a value
- * set on another. A master with no box keeps the last box's table, which is that box's own
- * when it comes back. */
+ * from it. Called after BOTH steps that latch a box, on the pacer thread: the frame that
+ * brings a join (reac_pacer_rx_ingest) and the slot that takes a join the master had held
+ * (reac_pacer_master_step). So no grant goes out between the latch and this: neither the
+ * sweep nor the scene of a box ever carries a value set on another. A master with no box
+ * keeps the last box's table, which is that box's own when it comes back. */
 static void headamp_follow_box(struct reac_pacer *p)
 {
 	const uint64_t mac48 = reac_mac48_pack(p->master.box_mac);
@@ -494,6 +495,14 @@ static void headamp_follow_box(struct reac_pacer *p)
 	p->headamp_mac = mac48;
 	reac_headamp_bank_load(&p->headamp_bank, mac48, &p->headamp);
 	reac_master_set_headamp_src(&p->master, &p->headamp);
+}
+
+enum reac_master_emit reac_pacer_master_step(struct reac_pacer *p, uint16_t *counter,
+                                             int *tmpl_idx)
+{
+	const enum reac_master_emit emit = reac_master_next(&p->master, counter, tmpl_idx);
+	headamp_follow_box(p);
+	return emit;
 }
 
 static void sync_published_box(struct reac_pacer *p)
@@ -1745,7 +1754,7 @@ static void *pacer_loop(void *arg)
 		 * (probe / grant / chanmap / announce) when the sequence calls for it. */
 		uint16_t counter;
 		int tmpl_idx;
-		enum reac_master_emit emit = reac_master_next(&p->master, &counter, &tmpl_idx);
+		enum reac_master_emit emit = reac_pacer_master_step(p, &counter, &tmpl_idx);
 		frame[REAC_HDR_COUNTER_OFF]     = (uint8_t)(counter & 0xFF);
 		frame[REAC_HDR_COUNTER_OFF + 1] = (uint8_t)((counter >> 8) & 0xFF);
 		reac_master_stamp(&p->master, frame, emit, tmpl_idx);

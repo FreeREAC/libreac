@@ -108,7 +108,7 @@ static void slot(struct reac_pacer *p)
 	f[12] = 0x88; f[13] = 0x19;
 	f[sizeof f - 2] = REAC_END_MARKER_0;
 	f[sizeof f - 1] = REAC_END_MARKER_1;
-	enum reac_master_emit emit = reac_master_next(&p->master, &counter, &idx);
+	enum reac_master_emit emit = reac_pacer_master_step(p, &counter, &idx);
 	reac_master_stamp(&p->master, f, emit, idx);
 	reac_pacer_headamp_drain(p);
 	if (emit == REAC_M_EMIT_FILLER && p->master.state == REAC_M_ESTABLISHED &&

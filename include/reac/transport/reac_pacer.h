@@ -699,6 +699,17 @@ int  reac_pacer_headamp_set(struct reac_pacer *p, uint64_t mac48, uint8_t ch,
  *         box, which is what a master with no box yet has. */
 void reac_pacer_headamp_start(struct reac_pacer *p, const struct reac_headamp_bank *from);
 
+/* The master's step for one slot: reac_master_next, and the head-amp table of the box it
+ * may have latched. A join that comes before the opening transfer is over waits in the
+ * master and is taken in here, on no frame at all.
+ *
+ * Before: called once a slot, before the slot's frame is stamped.
+ * After:  the return value, *counter and *tmpl_idx are reac_master_next's; the send table
+ *         is the one of the box the master holds.
+ * PACER-THREAD-ONLY in production; exposed so an offline test runs the loop's own step. */
+enum reac_master_emit reac_pacer_master_step(struct reac_pacer *p, uint16_t *counter,
+                                             int *tmpl_idx);
+
 /* CONSUMER side — drain every queued live head-amp command and apply it to the
  * values of the box it names; when that box is the one the send table is for, to
  * the send table too via reac_headamp_tx_set (arming the table + marking each cell
