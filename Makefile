@@ -26,7 +26,7 @@ INC     := -Iinclude
 # them move here unchanged from reac-pw, where they had already been written that way.
 OBJS = reac.o reac_ctrlblk.o reac_box_synth.o reac_box_facts.o reac_identity.o reac_ports.o reac_decode.o reac_upstream.o reac_encode.o reac_packet_socket.o reac_capture.o pcap_source.o \
        reac_fsm.o reac_master.o reac_master_fsm.o reac_hunt.o reac_knock.o reac_tapwait.o reac_arbitration.o \
-       reac_grant.o reac_headamp_tx.o reac_ctrl.o reac_scene_body.o \
+       reac_grant.o reac_headamp_tx.o reac_headamp_bank.o reac_ctrl.o reac_scene_body.o \
        reac_link_state.o reac_disco.o reac_boxreg.o reac_clock.o reac_link.o reac_macaddr.o
 
 # tests/reac_facts_assert.h binds libreac's own macros to reac-protocol's
@@ -453,7 +453,14 @@ transport: libreac-transport.a
 # 802.1Q tag). Absent, the test prints CORPUS ARM NOT RUN rather than passing quietly.
 REAC_TAP_CAPTURE ?=
 
-test-transport: tests/test_frame_ring_init.c tests/test_tap.c tests/test_rx_twin.c tests/test_rx_spoof.c tests/test_peer_binding.c tests/test_topo_hears_vlans.c tests/test_etf_qdisc_stats.c tests/test_etf_qdisc_offload.c tests/test_ifscan_physical.c tests/test_rx_ppm_seq.c tests/test_pacer_clock_ppm.c tests/netns_veth.h libreac-transport.a libreac.a
+test-transport: tests/test_slave_identity_reply.c tests/slave_identity_golden.inc tests/test_frame_ring_init.c tests/test_tap.c tests/test_rx_twin.c tests/test_rx_spoof.c tests/test_peer_binding.c tests/test_headamp_per_box.c tests/test_topo_hears_vlans.c tests/test_etf_qdisc_stats.c tests/test_etf_qdisc_offload.c tests/test_ifscan_physical.c tests/test_rx_ppm_seq.c tests/test_pacer_clock_ppm.c tests/netns_veth.h libreac-transport.a libreac.a
+	# THE SLAVE ANSWERS THE DESK'S IDENTITY POLL INSIDE THE BOX'S OWN BOUND (W5 on OHRCA).
+	# Replayed from an M-5000 courting our slave and the same desk courting a real S-1608:
+	# every identity RQ1 the box holds an answer for is answered within the real box's
+	# slowest reply, on every phase of the join grid.
+	$(CC) $(CFLAGS) -D_GNU_SOURCE -Itests $(INC) tests/test_slave_identity_reply.c \
+	    libreac-transport.a libreac.a -lm -lpthread -o test_slave_identity_reply
+	$(RUN_TEST) ./test_slave_identity_reply
 	# THE FRAME RING REFUSES A REQUEST IT CANNOT HOLD (a rounding overflow was a 0-slot ring).
 	$(CC) $(CFLAGS) -D_GNU_SOURCE $(INC) tests/test_frame_ring_init.c libreac-transport.a libreac.a -lm -lpthread -o test_frame_ring_init
 	$(RUN_TEST) ./test_frame_ring_init
@@ -481,6 +488,11 @@ test-transport: tests/test_frame_ring_init.c tests/test_tap.c tests/test_rx_twin
 	$(CC) $(CFLAGS) -Itests $(INC) tests/test_peer_binding.c libreac-transport.a libreac.a \
 	    -lm -lpthread -o test_peer_binding
 	$(RUN_TEST) ./test_peer_binding
+	# A BOX IS SENT ITS OWN HEAD-AMP VALUES: another box of the same model in its place gets
+	# none of them, read from the records in the frames; the first box back gets its own.
+	$(CC) $(CFLAGS) -Itests $(INC) tests/test_headamp_per_box.c libreac-transport.a libreac.a \
+	    -lm -lpthread -o test_headamp_per_box
+	$(RUN_TEST) ./test_headamp_per_box
 	# THE TAP AGAINST A KERNEL THAT REALLY TAGS. Every other arm on reac_topo is fed
 	# buffers this repo builds, and a hand-built buffer cannot say whether the kernel
 	# accelerated the tag into tp_vlan_tci or left it in the bytes — the one question
@@ -545,7 +557,11 @@ test-transport: tests/test_frame_ring_init.c tests/test_tap.c tests/test_rx_twin
 FUZZ_CC        ?= clang
 FUZZ_TIME      ?= 60
 FUZZ_BUILD     := $(BUILD_DIR)/fuzz
-FUZZ_HARNESSES := decode ctrl identity disco scene boxreg knock grant pcap qdisc
+# The harnesses of libreac-transport's frame readers: the receive path, the master's ingest
+# and the tap's survey. They are three of the harnesses, and link one more archive.
+FUZZ_TRANSPORT_HARNESSES := rx ingest tap
+FUZZ_HARNESSES := decode ctrl identity disco scene boxreg knock grant pcap qdisc \
+                  $(FUZZ_TRANSPORT_HARNESSES)
 FUZZ_SAN       := -fsanitize=address,undefined -fno-sanitize-recover=all
 FUZZ_CFLAGS    := -O1 -g -std=c11 -Wall -Wextra -fno-omit-frame-pointer $(FUZZ_SAN)
 FUZZ_BINS      := $(FUZZ_HARNESSES:%=$(FUZZ_BUILD)/fuzz_%)
@@ -588,6 +604,28 @@ $(FUZZ_BUILD)/fuzz_qdisc: fuzz/fuzz_qdisc.c fuzz/fuzz.h $(FUZZ_QDISC_HDR) \
                           $(FUZZ_BUILD)/obj/transport/reac_etf_qdisc.o $(FUZZ_BUILD)/libreac.a
 	$(FUZZ_CC) $(FUZZ_CFLAGS) -fsanitize=fuzzer -MMD -MP -MF $@.d $(INC) $< \
 	    $(FUZZ_BUILD)/obj/transport/reac_etf_qdisc.o $(FUZZ_BUILD)/libreac.a -lm -o $@
+
+# The three transport harnesses link the transport sources as they are, in each of the
+# three fuzz builds from an archive of its own: fuzz_qdisc's object of reac_etf_qdisc.c has
+# its socket calls renamed and cannot be shared with them.
+FUZZ_TR_FLAGS  := -D_GNU_SOURCE $(INC) -I$(TRANSPORT_SRC_DIR)
+FUZZ_TR_NAMES  := $(patsubst $(TRANSPORT_SRC_DIR)/%.c,%.o,$(wildcard $(TRANSPORT_SRC_DIR)/*.c))
+FUZZ_TR_OBJS   := $(FUZZ_TR_NAMES:%=$(FUZZ_BUILD)/tobj/%)
+FUZZ_TR_BINS   := $(FUZZ_TRANSPORT_HARNESSES:%=$(FUZZ_BUILD)/fuzz_%)
+
+$(FUZZ_BUILD)/tobj/%.o: $(TRANSPORT_SRC_DIR)/%.c
+	@mkdir -p $(dir $@)
+	$(FUZZ_CC) $(FUZZ_CFLAGS) -fsanitize=fuzzer-no-link -MMD -MP $(FUZZ_TR_FLAGS) -c $< -o $@
+
+-include $(FUZZ_TR_OBJS:.o=.d)
+
+$(FUZZ_BUILD)/libreac-transport.a: $(FUZZ_TR_OBJS)
+	$(AR) rcs $@ $(FUZZ_TR_OBJS)
+
+$(FUZZ_TR_BINS): $(FUZZ_BUILD)/fuzz_%: fuzz/fuzz_%.c fuzz/fuzz.h \
+                 $(FUZZ_BUILD)/libreac-transport.a $(FUZZ_BUILD)/libreac.a
+	$(FUZZ_CC) $(FUZZ_CFLAGS) -fsanitize=fuzzer -MMD -MP -MF $@.d $(FUZZ_TR_FLAGS) $< \
+	    $(FUZZ_BUILD)/libreac-transport.a $(FUZZ_BUILD)/libreac.a -lm -lpthread -o $@
 
 fuzz: $(FUZZ_BUILD)/libreac.a $(FUZZ_BINS)
 
@@ -638,6 +676,24 @@ $(REC_BUILD)/fuzz_qdisc: fuzz/fuzz_qdisc.c fuzz/fuzz.h fuzz/records-abort.h $(FU
 	    $(REC_BUILD)/records-main.o $(REC_BUILD)/obj/transport/reac_etf_qdisc.o \
 	    $(REC_BUILD)/libreac.a -lm -o $@
 
+REC_TR_OBJS    := $(FUZZ_TR_NAMES:%=$(REC_BUILD)/tobj/%)
+REC_TR_BINS    := $(FUZZ_TRANSPORT_HARNESSES:%=$(REC_BUILD)/fuzz_%)
+
+$(REC_BUILD)/tobj/%.o: $(TRANSPORT_SRC_DIR)/%.c
+	@mkdir -p $(dir $@)
+	$(FUZZ_CC) $(REC_CFLAGS) -MMD -MP $(FUZZ_TR_FLAGS) -c $< -o $@
+
+-include $(REC_TR_OBJS:.o=.d)
+
+$(REC_BUILD)/libreac-transport.a: $(REC_TR_OBJS)
+	$(AR) rcs $@ $(REC_TR_OBJS)
+
+$(REC_TR_BINS): $(REC_BUILD)/fuzz_%: fuzz/fuzz_%.c fuzz/fuzz.h fuzz/records-abort.h \
+                $(REC_BUILD)/records-main.o $(REC_BUILD)/libreac-transport.a $(REC_BUILD)/libreac.a
+	$(FUZZ_CC) $(REC_CFLAGS) -include fuzz/records-abort.h -MMD -MP -MF $@.d $(FUZZ_TR_FLAGS) $< \
+	    $(REC_BUILD)/records-main.o $(REC_BUILD)/libreac-transport.a $(REC_BUILD)/libreac.a \
+	    -lm -lpthread -o $@
+
 fuzz-records:
 	REC_BUILD=$(REC_BUILD) MAKE="$(MAKE)" fuzz/records.sh $(FUZZ_HARNESSES)
 
@@ -674,6 +730,26 @@ $(FUZZ_COV_BUILD)/fuzz_qdisc: fuzz/fuzz_qdisc.c fuzz/fuzz.h $(FUZZ_QDISC_HDR) \
                               $(FUZZ_COV_BUILD)/obj/transport/reac_etf_qdisc.o $(FUZZ_COV_BUILD)/libreac.a
 	$(FUZZ_CC) $(FUZZ_COV_FLAGS) -fsanitize=fuzzer $(INC) $< \
 	    $(FUZZ_COV_BUILD)/obj/transport/reac_etf_qdisc.o $(FUZZ_COV_BUILD)/libreac.a -lm -o $@
+
+FUZZ_COV_TR_OBJS := $(FUZZ_TR_NAMES:%=$(FUZZ_COV_BUILD)/tobj/%)
+FUZZ_COV_TR_BINS := $(FUZZ_TRANSPORT_HARNESSES:%=$(FUZZ_COV_BUILD)/fuzz_%)
+
+$(FUZZ_COV_BUILD)/tobj/%.o: $(TRANSPORT_SRC_DIR)/%.c
+	@mkdir -p $(dir $@)
+	$(FUZZ_CC) $(FUZZ_COV_FLAGS) -MMD -MP $(FUZZ_TR_FLAGS) -c $< -o $@
+
+-include $(FUZZ_COV_TR_OBJS:.o=.d)
+
+$(FUZZ_COV_BUILD)/libreac-transport.a: $(FUZZ_COV_TR_OBJS)
+	$(AR) rcs $@ $(FUZZ_COV_TR_OBJS)
+
+# fuzz_rx compiles reac_rx.c into itself, so its dependencies are read here too.
+$(FUZZ_COV_TR_BINS): $(FUZZ_COV_BUILD)/fuzz_%: fuzz/fuzz_%.c fuzz/fuzz.h \
+                     $(FUZZ_COV_BUILD)/libreac-transport.a $(FUZZ_COV_BUILD)/libreac.a
+	$(FUZZ_CC) $(FUZZ_COV_FLAGS) -fsanitize=fuzzer -MMD -MP -MF $@.d $(FUZZ_TR_FLAGS) $< \
+	    $(FUZZ_COV_BUILD)/libreac-transport.a $(FUZZ_COV_BUILD)/libreac.a -lm -lpthread -o $@
+
+-include $(FUZZ_COV_TR_BINS:=.d)
 
 # The floor's own guards (fuzz/checks.awk, fuzz/coverage.sh) on inputs built to break
 # them; needs no clang. fuzz-cov runs it first.
@@ -729,7 +805,7 @@ peer-replay-selftest:
 
 clean:
 	rm -f $(OBJS) $(OBJS:.o=.d) libreac.a test_segment_refusal test_reac test_capture test_braid test_upstream test_encode test_braid_width test_decode test_ports test_grant_width test_headamp_replay test_box_0832 test_ctrl test_link test_facts test_identity test_box_facts test_master_carriers test_master_capture test_wire_invariants test_reac_knock test_reac_tapwait test_reac_etf test_reac_etf_qdisc test_reac_etf_hwstamp test_sniffer_binds_first test_cfg test_boxreg test_box_width test_desk_or_box test_rx_ppm test_hold test_hunt_one_frame test_rate_detect test_clock test_identity_cksum test_code etf_probe topo_bind_probe corpus_check $(WIRE_TOOLS)
-	rm -f $(TRANSPORT_OBJS) $(TRANSPORT_OBJS:.o=.d) libreac-transport.a test_tap test_rx_twin test_rx_spoof test_peer_binding test_topo_hears_vlans test_etf_qdisc_stats test_etf_qdisc_offload test_ifscan_physical test_rx_ppm_seq test_pacer_clock_ppm
+	rm -f $(TRANSPORT_OBJS) $(TRANSPORT_OBJS:.o=.d) libreac-transport.a test_tap test_slave_identity_reply test_rx_twin test_rx_spoof test_peer_binding test_headamp_per_box test_topo_hears_vlans test_etf_qdisc_stats test_etf_qdisc_offload test_ifscan_physical test_rx_ppm_seq test_pacer_clock_ppm
 	rm -rf $(BUILD_DIR) transport/*.o transport/*.d
 
 .PHONY: all test test-transport conformance corpus wire-tools clean transport \

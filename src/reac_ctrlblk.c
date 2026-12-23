@@ -377,6 +377,33 @@ int reac_ctrl_identity_reply(const uint8_t *frame, size_t len, uint16_t *addr_lo
 	return 1;
 }
 
+/* See the header. The RQ1 is the identity reply's mirror image: the same Roland
+ * header and TAG, command 0x11, the address low half at block[18:20], ONE size byte
+ * at block[20], the record checksum and the f7 - a SysEx of exactly 14 bytes. */
+int reac_ctrl_identity_request(const uint8_t *frame, size_t len, uint16_t *addr_lo,
+                               uint8_t *size)
+{
+	if (!frame || !addr_lo || !size)
+		return -1;
+	struct reac_ctrl_parsed p;
+	if (reac_ctrl_parse(frame, len, &p) != REAC_CTRL_GRANT)
+		return 0;                       /* not a single link-4 record container */
+	if (p.dt1_tag != REAC_DT1_TAG_IDENTITY)
+		return 0;
+	const uint8_t *block = frame + REAC_CTRL_BLOCK_OFF;
+	if (block[14] != REAC_DT1_MODEL_LO || block[15] != REAC_DT1_CMD_RQ1)
+		return 0;                       /* a DT1 (a reply or a set), not a poll */
+	if (block[8] != 14 || block[9] != 0xf0 || block[9 + 14 - 1] != 0xf7)
+		return 0;
+	if (reac_ctrl_checksum_verify(frame) != 0)
+		return 0;                       /* a corrupt poll is not a question */
+	if (reac_ctrl_record_cksum_verify(&block[16], 6) != 0)
+		return 0;                       /* TAG(2) addr(2) size(1) cksum(1) */
+	*addr_lo = (uint16_t)((block[18] << 8) | block[19]);
+	*size = block[20];
+	return 1;
+}
+
 /* box-width frame length for n_ch inputs */
 size_t reac_ctrl_box_frame_len(int n_ch)
 {
