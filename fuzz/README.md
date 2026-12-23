@@ -136,7 +136,8 @@ The header comment of every harness lists them; in short:
   frame from any other source changes neither the state of an established link, nor its box's
   address, base and width, nor what the box declared, nor the identity page read from it; the
   head-amp table a master with a box sends from holds the cells set on that box and the ones set
-  for every box, and none that was set on another.
+  for every box, and none that was set on another, after a frame and after the slots between
+  two frames alike.
 - **tap**: a frame is seen exactly when it carries the REAC ethertype, and refused as the host's
   own exactly when its source is the MAC the tap was given; the stream it is accepted into is its
   source's; the roster holds at most `REAC_TAP_MAX_STREAMS` streams, one per source, and never
@@ -218,7 +219,7 @@ make fuzz-cov: RED -- harness checks with no mutant record: knock
 | pcap | 80 | 100.00% | |
 | qdisc | 160 | 98.12% | `qdisc_dump`: the `-EIO` for a `recv()` of 0 bytes, which a netlink socket never returns and the fake kernel does not either |
 | rx | 145 | 95.17% | `feed_frame`: the clamps on more than 12 samples or 40 channels, which the decoders never answer; `reac_ring_write`: the clamp on a source wider than the ring; `reac_ring_read_planar`: the silence behind a short read, as the harness reads only what is there; `reac_rx_peer_reset`, `reac_ring_init`: the null MAC, the zero capacity and the allocation that fails |
-| ingest | 445 | 90.56% | `note_transition`: the session callback and the head-amp switch, which the harness leaves unset, the scene armed on a box's accept, which the slots' own completion always precedes, and the grant timeout, which nothing raises; `reac_pacer_rx_ingest`: a heartbeat's delay from the channel map the pacer's own loop sends; `reac_ctrl_classify_box_frame`: our own echo, as the harness's MAC is not a box maker's; the refusals in `reac_master_*`, `rebuild_grant_sweep` and `apply_edge` of arguments their callers never pass |
+| ingest | 446 | 90.58% | `note_transition`: the session callback and the head-amp switch, which the harness leaves unset, the scene armed on a box's accept, which the slots' own completion always precedes, and the grant timeout, which nothing raises; `reac_pacer_rx_ingest`: a heartbeat's delay from the channel map the pacer's own loop sends; `reac_ctrl_classify_box_frame`: our own echo, as the harness's MAC is not a box maker's; the refusals in `reac_master_*`, `rebuild_grant_sweep` and `apply_edge` of arguments their callers never pass |
 | tap | 127 | 96.85% | `reac_tap_survey_set_self`: no survey, and the MAC taken back |
 
 ## The mutant records

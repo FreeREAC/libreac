@@ -1847,6 +1847,14 @@ static void gen_ingest(void)
 	known(&s, IOP_FROM(1), K_DECL_16);
 	slots(&s, SLOTS_GRANT);
 	emit("ingest", "another-box", &s);
+	/* another takes its place at once: its declaration waits for the opening transfer, and
+	 * it says nothing more */
+	established(&s);
+	known(&s, IOP_FROM(0), K_GOODBYE);
+	known(&s, IOP_FROM(1), K_DECL_16);
+	slots(&s, SLOTS_HUNT);
+	slots(&s, SLOTS_GRANT);
+	emit("ingest", "swap-held", &s);
 	/* a join before the scene is whole is held until it is; then another box joins
 	 * while the first is being granted */
 	slots(&s, 100);

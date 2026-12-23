@@ -7,7 +7,8 @@
  * (src/reac_master.c) behind them.
  *
  * The pacer is never opened: no socket, no thread. The harness hands it frames and runs
- * the slots between them itself (reac_master_next), as the pacer's loop does.
+ * the slots between them itself, with the step of the pacer's own loop
+ * (reac_pacer_master_step).
  *
  * Input:  operations, at most OPS_MAX, each [op]:
  *           op & 3 == 0   a frame of the input's own bytes: [u16 LE len, mod FRAME_CAP + 1];
@@ -127,6 +128,41 @@ static int held_same(const struct held *a, const struct held *b)
 	       memcmp(a->box, b->box, 6) == 0 && memcmp(&a->id, &b->id, sizeof a->id) == 0;
 }
 
+/* The frame of one operation on the heap, or NULL when the input holds none long enough. */
+static uint8_t *frame_of(struct fuzz_in *in, uint8_t op, size_t *len)
+{
+	const uint8_t *src;
+	if ((op & 3) == 0) {
+		*len = fuzz_take(in, fuzz_u16(in) % (FRAME_CAP + 1u), &src);
+		return *len < 14 ? NULL : fuzz_dup(src, *len);
+	}
+	uint8_t blk[32] = { 0 };
+	if ((op & 3) == 1) {
+		size_t got = fuzz_take(in, sizeof blk, &src);
+		memcpy(blk, src, got);
+	} else {
+		memcpy(blk, BLOCKS[fuzz_u8(in) % 4], sizeof blk);
+	}
+	*len = 52 + (size_t)WIDTHS[op >> 5] * 36;
+	uint8_t *frame = calloc(*len, 1);
+	/* not a property: the harness's own allocation failed */
+	if (!frame)
+		abort();
+	memset(frame, (op & 0x10) ? 0xff : 0, 6);
+	if (!(op & 0x10))
+		memcpy(frame, US, 6);
+	memcpy(frame + 6, MACS[op >> 2 & 3], 6);
+	frame[12] = 0x88;
+	frame[13] = 0x19;
+	frame[16] = 0xcd;
+	frame[17] = 0xea;
+	memcpy(frame + 18, blk, sizeof blk);
+	frame[*len - 2] = REAC_END_MARKER_0;
+	frame[*len - 1] = REAC_END_MARKER_1;
+	reac_ctrl_checksum_apply(frame);
+	return frame;
+}
+
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
 	if (size >= FUZZ_INPUT_MAX)
@@ -150,59 +186,27 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	static const uint8_t NONE[6] = { 0 };
 	for (int i = 0; i < OPS_MAX && in.n; i++) {
 		const uint8_t op = fuzz_u8(&in);
+		struct held before, after;
+		int bound = 0;   /* a frame of a source that is not the box of the link */
+		hold(&before, p);
 		if ((op & 3) == 3) {
 			int n = fuzz_u16(&in) % 4096 + 1;
 			while (n--) {
 				uint16_t c;
 				int x;
-				reac_master_next(&p->master, &c, &x);
+				reac_pacer_master_step(p, &c, &x);
 			}
-			continue;
-		}
-		uint8_t *frame;
-		size_t len;
-		if ((op & 3) == 0) {
-			const uint8_t *src;
-			len = fuzz_take(&in, fuzz_u16(&in) % (FRAME_CAP + 1u), &src);
-			if (len < 14)
-				continue;
-			frame = fuzz_dup(src, len);
 		} else {
-			uint8_t blk[32] = { 0 };
-			if ((op & 3) == 1) {
-				const uint8_t *src;
-				size_t got = fuzz_take(&in, sizeof blk, &src);
-				memcpy(blk, src, got);
-			} else {
-				memcpy(blk, BLOCKS[fuzz_u8(&in) % 4], sizeof blk);
-			}
-			len = 52 + (size_t)WIDTHS[op >> 5] * 36;
-			frame = calloc(len, 1);
-			/* not a property: the harness's own allocation failed */
+			size_t len;
+			uint8_t *frame = frame_of(&in, op, &len);
 			if (!frame)
-				abort();
-			memset(frame, (op & 0x10) ? 0xff : 0, 6);
-			if (!(op & 0x10))
-				memcpy(frame, US, 6);
-			memcpy(frame + 6, MACS[op >> 2 & 3], 6);
-			frame[12] = 0x88;
-			frame[13] = 0x19;
-			frame[16] = 0xcd;
-			frame[17] = 0xea;
-			memcpy(frame + 18, blk, sizeof blk);
-			frame[len - 2] = REAC_END_MARKER_0;
-			frame[len - 1] = REAC_END_MARKER_1;
-			reac_ctrl_checksum_apply(frame);
+				continue;
+			bound = p->master.state == REAC_M_ESTABLISHED && before.width > 0 &&
+			        memcmp(before.box, NONE, 6) != 0 &&
+			        memcmp(frame + 6, before.box, 6) != 0;
+			reac_pacer_rx_ingest(p, frame, len);
+			free(frame);
 		}
-
-		struct held before, after;
-		hold(&before, p);
-		const int bound = p->master.state == REAC_M_ESTABLISHED && before.width > 0 &&
-		                  memcmp(before.box, NONE, 6) != 0 &&
-		                  memcmp(frame + 6, before.box, 6) != 0;
-
-		reac_pacer_rx_ingest(p, frame, len);
-		free(frame);
 
 		hold(&after, p);
 		/* contract: include/reac/reac_master.h (reac_master_peer_accepts: once a box is
@@ -216,7 +220,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		 * input: other-declaration
 		 * mutant: src/reac_master.c:824 `ev == REAC_M_RX_BOX_JOIN && m->state == REAC_M_GRANTING` -> `ev == REAC_M_RX_BOX_BYE`
 		 * input: other-goodbye
-		 * mutant: transport/src/reac_pacer.c:620 `from_ours &&` -> ``
+		 * mutant: transport/src/reac_pacer.c:629 `from_ours &&` -> ``
 		 * input: other-identity
 		 */
 		if (bound && !held_same(&before, &after))
@@ -231,10 +235,13 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		if (after.width > 0 && (after.base < 0 || after.base + after.width - 1 > CELL_LAST))
 			abort();
 		/* contract: include/reac/reac_headamp_bank.h (a cell belongs to the box it was
-		 * set on; a box with none is sent the ones set for every box).
-		 * mutant: transport/src/reac_pacer.c:717 `headamp_follow_box(p);` -> ``
+		 * set on; a box with none is sent the ones set for every box). A box is
+		 * latched by a frame, or by the slot that takes a join the master had held.
+		 * mutant: transport/src/reac_pacer.c:504 `headamp_follow_box(p);` -> ``
+		 * input: swap-held
+		 * mutant: transport/src/reac_pacer.c:726 `headamp_follow_box(p);` -> ``
 		 * input: established
-		 * mutant: transport/src/reac_pacer.c:492 `mac48 == p->headamp_mac` -> `p->headamp_mac`
+		 * mutant: transport/src/reac_pacer.c:493 `mac48 == p->headamp_mac` -> `p->headamp_mac`
 		 * input: another-box
 		 * mutant: src/reac_headamp_bank.c:12 `b->box[i].mac48 == mac48` -> `1`
 		 * input: another-box
