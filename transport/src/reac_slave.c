@@ -5,6 +5,7 @@
 #define _GNU_SOURCE
 #endif
 #include <reac/transport/reac_slave.h>
+#include <reac/transport/reac_pacer.h>   /* the ring guard's bounds */
 #include "reac_handle_priv.h"
 #include <reac/transport/reac_rt.h>
 #include <reac/reac_ctrl.h>
@@ -613,12 +614,45 @@ static size_t slave_emit_slot(struct reac_slave *s, const struct reac_slave_slot
 	return len;
 }
 
+/* WHAT WAITS IN THE INPUT RING STAYS SHORT. The producer writes all the time; this thread
+ * takes 12 samples for a frame it sends, and nothing while the link is down, while it is
+ * muted after a grant and while it stays off the wire. Left alone the ring is full by the
+ * time the first frame goes out, and stays full: every input is late by the length of the
+ * ring, and the producer, which may only drop what is new, drops some in every cycle.
+ *
+ * While nothing is sent, all but the newest two bursts go: the depth the producer's own
+ * level loop holds, so the first late burst is no gap. While frames are sent the pacer's
+ * guard applies, with its bounds: it acts only when nothing holds the ring. The consumer
+ * moves the tail, so this belongs here and not to the producer. */
+static void keep_inputs_fresh(struct reac_slave *s, int sending)
+{
+	if (!s->tx_ring)
+		return;
+	uint32_t burst = atomic_load_explicit(&s->graph_quantum, memory_order_relaxed);
+	uint32_t high = reac_pacer_guard_high(burst / REAC_SAMPLES_PER_PKT) * REAC_SAMPLES_PER_PKT;
+	uint32_t target = high / 2;
+	if (!sending) {
+		if (burst && 2 * burst < target)
+			target = 2 * burst;
+		high = target;
+	}
+	uint32_t depth = reac_ring_readable(s->tx_ring);
+	uint32_t drop = reac_frame_ring_trim_count(depth, high, target);
+	if (!drop)
+		return;
+	reac_ring_trim(s->tx_ring, depth - drop);
+	if (sending)
+		atomic_fetch_add_explicit(&s->tx_trimmed, drop, memory_order_relaxed);
+}
+
 /* Emit one frame for the decision `d` on the wire. `bcast` = the broadcast dst
  * (presence-flood), else the learned master MAC (unicast linked traffic). */
 static void emit_decision(struct reac_slave *s, const struct reac_slave_decision *d,
                           struct sockaddr_ll *bcast_sll, struct sockaddr_ll *uni_sll)
 {
 	static const uint8_t BCAST[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+
+	keep_inputs_fresh(s, d->emit != REAC_SLAVE_EMIT_NONE);
 
 	uint8_t frame[2048];
 	size_t len = 0;
