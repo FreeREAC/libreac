@@ -901,6 +901,38 @@ static void gen_disco(void)
 	put_op(&s, 1, 25);
 	put_rec(&s, g_frame, fixture_frame(g_frame, &FIXTURES[5], 5));
 	emit("disco", "box-then-bye-table", &s);
+	/* Straight to the table (op & 4), one MAC each: a desk announces, broadcasts the join of
+	 * the box it enrols, and sends one unicast 340 B FILLER, as an M-300 that starts does */
+	put(&s, OUR, 6); put8(&s, 0);
+	put_op(&s, 4, 1);
+	put_rec(&s, g_frame, frame_of(g_frame, REAC_FRAME_BYTES, BCAST, DESK, 1, FX_ANNOUNCE));
+	put_op(&s, 4, 1);
+	put_rec(&s, g_frame, frame_of(g_frame, REAC_FRAME_BYTES, BCAST, DESK, 2, FX_L4_JOIN_GRANT));
+	put_op(&s, 4, 1);
+	put_rec(&s, g_frame, frame_of(g_frame, reac_ctrl_box_frame_len(8), BOX, DESK, 3, FX_FILLER));
+	emit("disco", "desk-enrols-a-box", &s);
+	/* a desk that announced and then declares itself to another master */
+	put(&s, OUR, 6); put8(&s, 0);
+	put_op(&s, 4, 1);
+	put_rec(&s, g_frame, frame_of(g_frame, REAC_FRAME_BYTES, BCAST, DESK, 1, FX_ANNOUNCE));
+	put_op(&s, 4, 1);
+	put_rec(&s, g_frame, frame_of(g_frame, reac_ctrl_box_frame_len(16), OUR, DESK, 2, FX_L1_DECL_82));
+	emit("disco", "desk-joins-a-master", &s);
+	/* a box, moved to M (its cfea announces 16 slots), and back to S */
+	put(&s, OUR, 6); put8(&s, 0);
+	put_op(&s, 4, 1);
+	put_rec(&s, g_frame, frame_of(g_frame, reac_ctrl_box_frame_len(16), OUR, BOX, 1, FX_FILLER));
+	put_op(&s, 4, 1);
+	{
+		uint8_t on_m[34];
+		memcpy(on_m, FX_ANNOUNCE, sizeof on_m);
+		on_m[33] = (uint8_t)(on_m[33] + on_m[2 + 15] - 16);   /* the block still sums to 0 */
+		on_m[2 + 15] = 16;
+		put_rec(&s, g_frame, frame_of(g_frame, reac_ctrl_box_frame_len(16), BCAST, BOX, 2, on_m));
+	}
+	put_op(&s, 4, 1);
+	put_rec(&s, g_frame, frame_of(g_frame, reac_ctrl_box_frame_len(16), OUR, BOX, 3, FX_FILLER));
+	emit("disco", "box-moved-to-m-and-back", &s);
 	free(s.p);
 }
 

@@ -399,6 +399,38 @@ static void arm_hold(void)
 	      s2.stream[0].kind == REAC_TAP_STREAM_BOX, "hold: a box at the window's end");
 }
 
+/* A DESK THAT ENROLS A BOX WHILE WE LISTEN. It broadcasts the box's own join back, byte for
+ * byte (captured: M-200, M-300, M-5000), and that can be the first frame of its stream that
+ * says anything about a role. It is still the desk: a survey that takes it for a box serves
+ * no master and has no pace to take the rate from. */
+static void arm_desk_enrols_a_box(void)
+{
+	static const uint8_t JOIN[34] = {
+		0xcd, 0xea, 0x04, 0x03, 0x00, 0x14, 0x00, 0x02, 0x00, 0xfe, 0x0f, 0xf0,
+		0x41, 0x0a, 0x00, 0x00, 0x12, 0x12, 0x01, 0x00, 0x06, 0x00, 0x01, 0x00,
+		0x78, 0xf7 };
+	struct reac_tap_survey s;
+	uint8_t f[REAC_FRAME_BYTES];
+	reac_tap_survey_init(&s);
+	mk_frame(f, REAC_FRAME_BYTES, BCAST, MASTER_MAC, 1);
+	memcpy(f + 16, JOIN, sizeof JOIN);
+	reac_tap_survey_frame(&s, f, sizeof f, 1000);
+	CHECK(s.n == 1 && s.stream[0].kind == REAC_TAP_STREAM_UNRESOLVED,
+	      "grant: a desk's broadcast join leaves its stream unresolved, not a box");
+	mk_frame(f, REAC_FRAME_BYTES, BCAST, MASTER_MAC, 2);
+	memcpy(f + 16, FX_ANNOUNCE, sizeof FX_ANNOUNCE);
+	reac_tap_survey_frame(&s, f, sizeof f, 1250);
+	CHECK(reac_tap_survey_master(&s) != NULL,
+	      "grant: the desk's next announce makes it the master of the segment");
+	/* control: the same record from a box, unicast to its master, is a box's */
+	reac_tap_survey_init(&s);
+	mk_frame(f, BOX_LEN, MASTER_MAC, BOX_MAC, 1);
+	memcpy(f + 16, JOIN, sizeof JOIN);
+	reac_tap_survey_frame(&s, f, BOX_LEN, 1000);
+	CHECK(s.n == 1 && s.stream[0].kind == REAC_TAP_STREAM_BOX,
+	      "grant: a box's own join still makes its stream a box's");
+}
+
 int main(int argc, char **argv)
 {
 	char dir[] = "/tmp/reac_tap_test_XXXXXX";
@@ -408,6 +440,7 @@ int main(int argc, char **argv)
 	}
 	arm_synthetic(dir);
 	arm_hold();
+	arm_desk_enrols_a_box();
 
 	/* The segment answers publish the KIND they are given, never one inferred from a
 	 * width: a joined box on M that is 40 wide reads `box`, a refused box `box` with its
