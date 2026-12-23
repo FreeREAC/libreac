@@ -580,36 +580,37 @@ struct reac_slave_slot reac_slave_pick_slot(struct reac_slave *s,
 }
 
 /* Build the frame a picked slot names into `frame`; returns its length, 0 for
- * NONE. A control block the row does not emit (the NAME halves on a row named by
- * its selector) falls back to the audio FILLER, so a slot is never empty. The
- * config announce and the NAME halves carry no audio; the cold-connect records
- * ride over live input audio, as a real box's do. */
+ * NONE. THE INPUTS' AUDIO IS IN EVERY FRAME, and a control frame is that frame
+ * with its control block laid over it: a control frame takes the slot of an audio
+ * frame, so the samples of that slot have no other frame to go in. A real box does
+ * the same - in the captures its heartbeat, its config announce and its NAME
+ * halves carry the running signal. A control block the row does not emit (the NAME
+ * halves on a row named by its selector) leaves the audio frame, so a slot is never
+ * empty. */
 static size_t slave_emit_slot(struct reac_slave *s, const struct reac_slave_slot *sl,
                               uint8_t *frame, uint16_t counter, float *const *planar)
 {
-	size_t len = 0;
+	uint8_t ctl[2048];
+	size_t cl = 0;
 	switch (sl->kind) {
 	case REAC_SLAVE_SLOT_NONE:
 		return 0;
 	case REAC_SLAVE_SLOT_BOX_HB:
-		return reac_ctrl_build_box_hb(frame, s->fsm.master_mac, s->src, counter,
-		                              s->box_channels);
-	case REAC_SLAVE_SLOT_BLOCK: {
-		int no_audio = sl->block == REAC_BOX_BLOCK_CONFIG ||
-		               sl->block == REAC_BOX_BLOCK_IDENT_FIRST ||
-		               sl->block == REAC_BOX_BLOCK_IDENT_LAST;
-		len = slave_build_block(s, frame, sl->block, counter,
-		                        no_audio ? NULL : planar,
-		                        no_audio ? 0 : REAC_SAMPLES_PER_PKT);
-		if (len)
-			return len;
+		cl = reac_ctrl_build_box_hb(ctl, s->fsm.master_mac, s->src, counter,
+		                            s->box_channels);
 		break;
-	}
+	case REAC_SLAVE_SLOT_BLOCK:
+		cl = slave_build_block(s, ctl, sl->block, counter, NULL, 0);
+		break;
 	case REAC_SLAVE_SLOT_AUDIO:
 		break;
 	}
-	return reac_ctrl_build_upstream_filler(frame, s->fsm.master_mac, s->src, counter,
-	                                       s->box_channels, planar, REAC_SAMPLES_PER_PKT);
+	size_t len = reac_ctrl_build_upstream_filler(frame, s->fsm.master_mac, s->src, counter,
+	                                             s->box_channels, planar,
+	                                             REAC_SAMPLES_PER_PKT);
+	if (len && cl)   /* the type word and the 32-byte block, checksums included */
+		memcpy(frame + 16, ctl + 16, 2 + REAC_CTRL_BLOCK_LEN);
+	return len;
 }
 
 /* Emit one frame for the decision `d` on the wire. `bcast` = the broadcast dst
