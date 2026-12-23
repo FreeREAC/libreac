@@ -55,6 +55,10 @@ struct reac_box_model;     /* reac_ctrlblk.h — the row a box role declares */
  * S-0808 = 8). 628 B / 340 B box-width frames per reac_ctrl_build_upstream_filler. */
 #define REAC_SLAVE_BOX_CHANNELS_DEFAULT 16
 
+/* The identity records a slave owes its master, one bit each (reac_slave.ident_due). */
+#define REAC_SLAVE_IDENT_DUE_FIRMWARE     0x1u   /* RQ1 0x0000 -> the 0016 DT1 */
+#define REAC_SLAVE_IDENT_DUE_REAC_VERSION 0x2u   /* RQ1 0x0600 -> the 001a DT1 */
+
 struct reac_slave_cfg {
 	const char *ifname;       /* the REAC NIC (raw AF_PACKET 0x8819, RX + TX) */
 	int box_channels;         /* our upstream input width (<= 40); 0 -> default 16 */
@@ -161,6 +165,8 @@ struct reac_slave {
 	uint16_t counter_offset;
 	int      counter_locked;      /* 1 once the offset is latched (reset on PHY-up) */
 	int      coldconnect_phase;   /* cycles the cdea 04 03 escalation 0014->0013->0016->001a */
+	unsigned ident_due;           /* identity RQ1s owed to our master, answered on the
+	                               * next unicast slot: REAC_SLAVE_IDENT_DUE_* bits */
 	int      box_master;          /* 0.5.6: the peer is a stagebox on M (see the cfg) */
 	int      bm_frame_box;        /* imitate the box's 340 B geometry (see the cfg) */
 	int      bm_burst_chanmap;    /* arm the burst on the box's chanmap (see the cfg) */
@@ -289,10 +295,44 @@ void reac_slave_apply_input_gain(float *const planar[], int nch, int ns,
 struct reac_slave_decision reac_slave_step_rx(struct reac_slave *s,
                                               const struct reac_ctrl_parsed *rx);
 
+/* PURE: reac_slave_step_rx with the received frame's bytes beside its parse — the
+ * entry the engine's RX loop uses, because some of what a box must do on a frame
+ * is in bytes the parse does not keep. Pre: s, rx non-NULL; `frame`/`len` are the
+ * bytes `rx` was parsed from. Post: the same FSM step reac_slave_step_rx takes,
+ * and an identity RQ1 (0x0000 / 0x0600) from the learned master, once past the
+ * flood, is owed (ident_due) and answered by the next reac_slave_pick_slot. */
+struct reac_slave_decision reac_slave_step_rx_frame(struct reac_slave *s,
+                                                    const struct reac_ctrl_parsed *rx,
+                                                    const uint8_t *frame, size_t len);
+
 /* PURE: a tick WITHOUT a received frame (PHY event or a self-clocked gap). Used to
  * drive FLOOD re-emit + the TX-mute dwell + the established peer-gone countdown
  * when the master frame interval is the clock but no parsed frame is supplied. */
 struct reac_slave_decision reac_slave_step_tick(struct reac_slave *s);
+
+/* WHAT ONE UNICAST SLOT CARRIES. A decision says a slot is a cold-connect slot,
+ * an audio slot or a heartbeat slot; which FRAME goes in it is this, decided
+ * purely so the whole choreography replays offline (tests/test_slave_identity_reply.c).
+ * NONE: no unicast desk slot (nothing to emit, the broadcast flood, or the
+ * box-master path, which keeps its own order). */
+enum reac_slave_slot_kind {
+	REAC_SLAVE_SLOT_NONE = 0,
+	REAC_SLAVE_SLOT_AUDIO,     /* unicast upstream FILLER over our inputs */
+	REAC_SLAVE_SLOT_BOX_HB,    /* the box heartbeat cdea 01 03 0001 81       */
+	REAC_SLAVE_SLOT_BLOCK,     /* the control block `block` names           */
+};
+struct reac_slave_slot {
+	enum reac_slave_slot_kind kind;
+	enum reac_box_block block;  /* valid when kind == REAC_SLAVE_SLOT_BLOCK */
+};
+
+/* PURE: pick the frame for the slot decision `d` and advance the per-slot state
+ * it consumes (the join grid's escalation phase). Pre: s and d non-NULL (NULL
+ * answers NONE). Post: kind == NONE exactly when d->emit is neither COLDCONNECT nor
+ * UPSTREAM_AUDIO, or s is on the box-master path. Call it ONCE per emitted slot —
+ * the engine does, right before it builds the frame. */
+struct reac_slave_slot reac_slave_pick_slot(struct reac_slave *s,
+                                            const struct reac_slave_decision *d);
 
 /* PURE: a PHY transition (link up / down). present=1 -> PHY up (begin flooding);
  * present=0 -> PHY down (drop, stop). */

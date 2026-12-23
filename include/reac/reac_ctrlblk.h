@@ -632,6 +632,17 @@ int reac_ctrl_identity_fragment(struct reac_identity_frag *f, const uint8_t *fra
                                 size_t len, uint16_t *addr_lo,
                                 const uint8_t **payload, size_t *payload_len);
 
+/* THE IDENTITY POLL, AS A BOX RECEIVES IT (W5 on OHRCA). The inverse of
+ * reac_ctrl_identity_reply: recognise ONE identity-page RQ1 (Roland 0x11 on TAG
+ * 0x0500) a master sends a box, the six the grant sweep's group B carries
+ * (reac_ctrl_identity_poll_block). On success sets *addr_lo (the low half of the
+ * Roland address, REAC_IDENTITY_ADDR_*) and *size (the bytes asked for) and returns
+ * 1. Returns 0 for any other frame - a DT1, another TAG, a malformed record, or a
+ * block or record checksum that does not close - and <0 on a NULL argument. Pure,
+ * no state. */
+int reac_ctrl_identity_request(const uint8_t *frame, size_t len, uint16_t *addr_lo,
+                               uint8_t *size);
+
 int reac_ctrl_identity_reply(const uint8_t *frame, size_t len, uint16_t *addr_lo,
                              const uint8_t **payload, size_t *payload_len);
 /* The box cold-connect (cdea 04 03): the 32-byte control block over LIVE audio
