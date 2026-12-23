@@ -71,6 +71,11 @@ the master asserts a value once. So whoever put the queue on the device replaces
 those frames and makes launch times usable at once: `reac_pacer_launch_queue_stale()` says that the
 queue refuses, and `reac_pacer_launch_queue_renewed()` that it was replaced.
 
+Past the queue is also past a `tc` filter on the device's egress. A `clsact` drop that keeps a port
+silent does not hold these frames back: with the drop on, ten of ten frames sent this way left the
+port, and none of those sent through the queue. Replacing the queue ends that at once. A port that
+must send nothing must have no master on it; the drop alone is not enough.
+
 Measured on Linux 7.3.10 with a software etf queue on a veth pair, 8000 fps, the clock set back by
 3 s: without this the wire is silent for 3 s; with it no 250 ms window is short of frames, 18 old
 frames leave when the clock has caught up, and none when the queue is replaced. What a stagebox

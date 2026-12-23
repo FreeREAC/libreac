@@ -949,7 +949,11 @@ const char *reac_pacer_backend_refusal(const struct reac_pacer *p);
  *     if (hold && reac_etf_qdisc_install(ifindex, 0) == 0)
  *             reac_pacer_launch_queue_renewed(p, hold);
  *
- * The library does not do it: it needs CAP_NET_ADMIN and it waits for the kernel. */
+ * The library does not do it: it needs CAP_NET_ADMIN and it waits for the kernel.
+ *
+ * A `tc` DROP DOES NOT STOP THESE FRAMES. What is sent past the queue is sent past the
+ * device's egress filters too, so while a hold lasts a clsact drop does not keep this
+ * master silent. Stop the pacer on a port that must send nothing. */
 
 /* Does the queue refuse? 0 while it is usable, or not in use; otherwise the number of this
  * hold. Read it BEFORE the queue is replaced.
