@@ -206,8 +206,11 @@ void reac_disco_table_init(struct reac_disco_table *t);
  *
  * A KNOWN MAC keeps its place and first_seen_ns, and last_seen_ns takes now_ns. Its
  * facts only sharpen: a known role (not UNKNOWN) replaces the old one, except that an
- * entry held as BOX never turns into MASTER (A BOX DOES NOT UN-PROVE ITSELF: a box's
- * own BYE has the shape of a master's scene push); a declaration, a non-zero
+ * entry held as BOX turns into MASTER only on a sighting with a non-zero
+ * announced_slots (A BOX DOES NOT UN-PROVE ITSELF: a box's own BYE has the shape of a
+ * master's scene push), and an entry held as MASTER whose announced_slots is
+ * REAC_MAX_CHANNELS turns into BOX only on a sighting with a declaration (nor does a
+ * desk: one that is switched on sends a few unicast frames); a declaration, a non-zero
  * announced_slots and a non-zero family replace the old ones; channels keeps the
  * widest geometry heard; owned, once set, stays set. The return is 1 exactly when one
  * of those facts changed, and seq moves by the return.

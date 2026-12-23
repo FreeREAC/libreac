@@ -31,10 +31,8 @@ const char *reac_disco_role_name(enum reac_disco_role r)
  * is out there even while the FSM rightly refuses to treat it as the grant
  * trigger.
  *
- * Known residue: the master's grant ECHO (TAG 01 00) is byte-identical to the box's
- * join, so those few frames misfile as BOX (4 in 70913 in the M-200 golden); no
- * per-frame signature can split them — direction resolution is the sighting table's
- * corroboration job (arbitration spec §4, issue #90).
+ * The master's grant ECHO (TAG 01 00) is byte-identical to the box's join, so the record
+ * says nothing about its sender; the frame around it does, and role_of asks that.
  *
  * THE MATCHER IS ON THE DT1 TAG, NOT THE LENGTH. It used to accept block[2:4] in
  * { 0x0013, 0x0014, 0x0016, 0x001a }, which is the same four containers by their
@@ -49,7 +47,7 @@ static int is_box_join(const struct reac_ctrl_parsed *p)
 	        p->dt1_tag == REAC_DT1_TAG_IDENTITY);
 }
 
-static enum reac_disco_role role_of(const struct reac_ctrl_parsed *p)
+static enum reac_disco_role role_of(const struct reac_ctrl_parsed *p, unsigned channels)
 {
 	switch (p->kind) {
 	case REAC_CTRL_FILLER:
@@ -70,7 +68,15 @@ static enum reac_disco_role role_of(const struct reac_ctrl_parsed *p)
 		                           * x204 in the S-4000 M-200 golden) */
 		return REAC_DISCO_ROLE_MASTER;
 	case REAC_CTRL_GRANT:             /* a link-4 record — BOTH directions use it */
-		return is_box_join(p) ? REAC_DISCO_ROLE_BOX : REAC_DISCO_ROLE_MASTER;
+		if (!is_box_join(p))
+			return REAC_DISCO_ROLE_MASTER;
+		/* A DESK THAT ENROLS A BOX BROADCASTS THE BOX'S JOIN BACK, in its own 1492 B
+		 * downstream frame: the M-200, the M-300 and the M-5000 all do. A box sends its
+		 * join to its master, unicast, or in a flood of its own width. So a broadcast one
+		 * at the full width names nobody (a 40-wide box could flood it too), and the
+		 * sender's other frames say what it is. */
+		return p->is_broadcast && channels == REAC_MAX_CHANNELS
+		       ? REAC_DISCO_ROLE_UNKNOWN : REAC_DISCO_ROLE_BOX;
 	case REAC_CTRL_CONFIG_ANNOUNCE:
 		/* The box's own declaration (link 1, opcode 0x80/0x82/0x84). It used to
 		 * land in the parser's link-1 catch-all and had to be dug back out by
@@ -141,7 +147,15 @@ static int classify_core(struct reac_disco_peer_lock *lock, const uint8_t *frame
 
 	memset(out, 0, sizeof *out);
 	memcpy(out->mac, p.src, 6);
-	out->role = role_of(&p);
+	/* The geometry, straight off the length: what the peer IS, beside what it claims.
+	 * `len` IS THE FRAME'S LENGTH — this classifier no longer strips a capture path's
+	 * +2 on its caller's behalf. The doors that take wire bytes do that
+	 * (reac_pacer_rx_ingest, reac_hunt_observe, reac_rx, reac_tap; <reac/reac.h>
+	 * carries the census that put the residue outside the protocol), so a
+	 * residue-carrying buffer reaching here reads as NO geometry — like every other
+	 * length that is not 52 + n*36, which is what it is. */
+	out->channels = reac_frame_channels(len);
+	out->role = role_of(&p, out->channels);
 	/* What a master announce says about its sender: the slot total at block[15]
 	 * (reac.ksy cfea_payload.total_slots). */
 	if (len >= REAC_CTRL_BLOCK_OFF + REAC_CTRL_BLOCK_LEN && frame[16] == 0xcf &&
@@ -163,14 +177,6 @@ static int classify_core(struct reac_disco_peer_lock *lock, const uint8_t *frame
 			out->decl_out = (uint8_t)ports.out_ch;
 		}
 	}
-	/* The geometry, straight off the length: what the peer IS, beside what it claims.
-	 * `len` IS THE FRAME'S LENGTH — this classifier no longer strips a capture path's
-	 * +2 on its caller's behalf. The doors that take wire bytes do that
-	 * (reac_pacer_rx_ingest, reac_hunt_observe, reac_rx, reac_tap; <reac/reac.h>
-	 * carries the census that put the residue outside the protocol), so a
-	 * residue-carrying buffer reaching here reads as NO geometry — like every other
-	 * length that is not 52 + n*36, which is what it is. */
-	out->channels = reac_frame_channels(len);
 	return 0;
 }
 
@@ -258,6 +264,32 @@ static struct reac_disco_entry *find(struct reac_disco_table *t, const uint8_t m
 	return NULL;
 }
 
+/* MAY THIS SIGHTING CHANGE THE ROLE WE HOLD FOR ITS SENDER?
+ *
+ * A role is replaced by any other known role, except for the frames that two kinds of
+ * sender share:
+ *
+ *   A BOX DOES NOT UN-PROVE ITSELF. A box that gives its master up sends a BYE — link 1,
+ *   SINGLE, opcode 0x00 — which is byte for byte a master's scene push (reac_ctrl.c), and
+ *   this table hears every direction. So BOX becomes MASTER on the one frame only a master
+ *   sends and that says what it masters: the announce (cfea) with its slot count. A box
+ *   moved to M sends it too, and is a master then.
+ *
+ *   A DESK DOES NOT EITHER. An M-300 that is switched on sends three unicast frames of 340 B
+ *   before its stream, and unicast is otherwise a box's direction. A sender that announced
+ *   the whole fabric stays the master until it declares itself (a desk that joins another
+ *   master does) or is unheard for REAC_DISCO_STALE_NS. */
+static int role_moves(const struct reac_disco_entry *e, const struct reac_disco_sighting *s)
+{
+	if (s->role == REAC_DISCO_ROLE_UNKNOWN || s->role == e->role)
+		return 0;
+	if (e->role == REAC_DISCO_ROLE_BOX && s->role == REAC_DISCO_ROLE_MASTER)
+		return s->announced_slots != 0;
+	if (e->role == REAC_DISCO_ROLE_MASTER && s->role == REAC_DISCO_ROLE_BOX)
+		return s->has_decl || e->announced_slots != REAC_MAX_CHANNELS;
+	return 1;
+}
+
 int reac_disco_table_observe(struct reac_disco_table *t,
                              const struct reac_disco_sighting *s,
                              int owned, uint64_t now_ns)
@@ -271,27 +303,8 @@ int reac_disco_table_observe(struct reac_disco_table *t,
 		/* …but only a real upgrade is a CHANGE. A re-sighting that bumped seq would
 		 * have a consumer re-reading an identical list at wire rate. Facts only ever
 		 * sharpen: an ambiguous role or an unidentified model is replaced once it is
-		 * known, never downgraded back by a later ambiguous frame.
-		 *
-		 * A BOX DOES NOT UN-PROVE ITSELF (misheard-as-master, S-1608
-		 * 00:40:ab:c4:80:41, 2026-09-10 10:22:23): a box already proven BOX by
-		 * unambiguous evidence (a heartbeat, a config-announce, a cold-connect
-		 * JOIN/BOX_READY/IDENTITY) does not reclassify to MASTER on a single later
-		 * frame from the SAME MAC. The concrete case measured on the rig: a box
-		 * that has lost its master gives up and sends its own BYE — link 1,
-		 * SINGLE, opcode 0x00 (REAC_OP_BULK) — which is byte-identical in shape to
-		 * a master's SCENE_TRANSFER bulk push (reac_ctrl.c's own documented
-		 * residue: "a link-1 SINGLE bulk frame arriving... is its disconnect...
-		 * anything that widens this function's input... must re-derive it" — the
-		 * discovery path IS that wider, promiscuous input, and role_of() does not
-		 * re-derive it). role_of() has no state to tell a box's BYE from a
-		 * master's push; this table does, and a peer already known BOX is a fact
-		 * about the wire's PHYSICAL wiring that one ambiguous frame cannot revoke.
-		 * A box that genuinely goes to M announces distinctly (config-announce at
-		 * its own width, a fresh heartbeat cadence) rather than through this one
-		 * shape collision, so refusing this single flip costs nothing real. */
-		if (s->role != REAC_DISCO_ROLE_UNKNOWN && e->role != s->role &&
-		    !(e->role == REAC_DISCO_ROLE_BOX && s->role == REAC_DISCO_ROLE_MASTER)) {
+		 * known, never downgraded back by a later ambiguous frame (role_moves). */
+		if (role_moves(e, s)) {
 			e->role = s->role;
 			changed = 1;
 		}
