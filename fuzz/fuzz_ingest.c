@@ -29,7 +29,10 @@
  *     declared, nor the identity page read from it.
  *
  * reac_pacer_rx_ingest reads the monotonic clock to pace its discovery log; nothing
- * these properties look at depends on it. */
+ * these properties look at depends on it.
+ *
+ * Each property's comment records a mutant (a one-line change that makes the library
+ * wrong on purpose) and a seed of fuzz/corpus/ingest on which the property stops it. */
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -169,11 +172,26 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		/* contract: include/reac/reac_master.h (reac_master_peer_accepts: once a box is
 		 * established, a frame from any other source neither re-declares the box nor
 		 * reaches the state machine) and transport/src/reac_pacer.c (only the enrolled
-		 * box's identity page is read) */
+		 * box's identity page is read). The first record is the sabotage patch
+		 * fuzz/sabotage/ingest.patch.
+		 * mutant: src/reac_master.c:824 ` && m->state == REAC_M_GRANTING` -> ``
+		 * input: other-join
+		 * mutant: src/reac_master.c:824 `ev == REAC_M_RX_BOX_JOIN && m->state == REAC_M_GRANTING` -> `ev == REAC_M_RX_BOX_CONFIG`
+		 * input: other-declaration
+		 * mutant: src/reac_master.c:824 `ev == REAC_M_RX_BOX_JOIN && m->state == REAC_M_GRANTING` -> `ev == REAC_M_RX_BOX_BYE`
+		 * input: other-goodbye
+		 * mutant: transport/src/reac_pacer.c:603 `from_ours &&` -> ``
+		 * input: other-identity
+		 */
 		if (bound && !held_same(&before, &after))
 			abort();
 		/* contract: include/reac/reac_grant.h (admission: the cells a box claims fit
-		 * the head-amp space, or the box is refused) */
+		 * the head-amp space, or the box is refused). Two places refuse it, the
+		 * grant's admission and the builder of the sweep, each on a limit of its own,
+		 * so what is left to break is the refusal: a box refused and kept all the same.
+		 * mutant: src/reac_master.c:856 `!= 0)` -> `!= 0 && (m->alloc.base = (uint8_t)headamp_base, m->alloc.width = (uint8_t)in_ch))`
+		 * input: strap-3-16-in
+		 */
 		if (after.width > 0 && (after.base < 0 || after.base + after.width - 1 > CELL_LAST))
 			abort();
 	}
