@@ -18,7 +18,8 @@
  *
  * Arms: A control, no step. B set back, nobody renews the queue. C set back, the queue
  * renewed, and a renewal that answers another hold. D set forward. E set back twice.
- * F set back by less than a lead. */
+ * F set back by less than a lead. G a live rate change: the launch grid takes the new
+ * pace, with the clock left alone and with the queue on hold. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -61,6 +62,7 @@ enum { RENEW_THIS = 1, RENEW_OTHER };  /* which hold the pacer is told about */
 struct action {
 	uint64_t at;                   /* monotonic, from the start of the run */
 	int64_t  step;                 /* added to the system clock */
+	int      rate_hz;              /* a live rate change is asked for */
 	int      renew;                /* the queue is replaced and the pacer told: RENEW_* */
 };
 
@@ -146,6 +148,8 @@ static void act_run(void)
 {
 	const struct action *a = &M.act[M.i_act++];
 	M.tai_off += a->step;
+	if (a->rate_hz)
+		reac_pacer_request_rate(M.p, a->rate_hz);
 	if (a->renew) {
 		M.hold = reac_pacer_launch_queue_stale(M.p);
 		M.qn = 0;
@@ -408,6 +412,28 @@ int main(void)
 		CHK(M.gap_max <= 1 * MS + PERIOD + 1000, "the longest gap is %llu ns",
 		    (unsigned long long)M.gap_max);
 		CHK(M.old == 0 && M.refused == 0 && M.direct == 0, "the launch grid waits for it");
+	}
+
+	{
+		/* 96 kHz to 48 kHz: 8000 frames a second become 4000. */
+		static const struct action a[] = { { .at = 1 * SEC + 70000, .rate_hz = 48000 } };
+		run("G 96 kHz to 48 kHz", a, 1, 3 * SEC);
+		CHK(M.frames >= 15950 && M.frames <= 16030, "%llu frames: 1 s at 8000 and 2 s at 4000",
+		    (unsigned long long)M.frames);
+		CHK(M.gap_max <= 2 * PERIOD + 50000, "the longest gap is %llu ns",
+		    (unsigned long long)M.gap_max);
+		CHK(M.refused == 0, "%u refused", M.refused);
+	}
+	{
+		static const struct action a[] = {
+			{ .at = 1 * SEC + 70000, .step = -1 * (int64_t)SEC },
+			{ .at = 1 * SEC + 500 * MS, .rate_hz = 48000 },
+		};
+		run("G the same during a hold", a, 2, 4 * SEC);
+		CHK(M.frames >= 21950 && M.frames <= 22040, "%llu frames: 1.5 s at 8000, 2.5 s at 4000",
+		    (unsigned long long)M.frames);
+		CHK(M.launched_last > 3900 * MS, "launch times are used again");
+		CHK(M.refused == 0, "%u refused", M.refused);
 	}
 
 	if (fails) {
