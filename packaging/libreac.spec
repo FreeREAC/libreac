@@ -189,6 +189,12 @@ LIBREAC_SHARED_DIR="$PWD" make test
   gets the 48 V of the first (#117)
 - A slave answers its master's identity poll on the next slot (#119)
 - The refusal box-present-not-joining is gone: such a box joins by itself (#120)
+- The pacer keeps its cadence when the system clock is set back or steps, and takes the
+  pace of a live rate change (#127)
+- The box role sends the inputs' fresh audio in every frame, its control frames too
+  (#127)
+- New: a daemon can forbid the way past the launch queue, so a port that is kept silent
+  sends nothing (#127)
 - libreac-transport needs reac-pw 1.0.46 or later
 
 * Thu Dec 03 2026 Pau Aliagas <linuxnow@gmail.com> - 1.12.3-1

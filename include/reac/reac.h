@@ -288,6 +288,10 @@ int reac_detect_rate_fd(int fd, int window_ms);
  *        gains ident_due; reac_ctrl_identity_request, reac_slave_step_rx_frame and
  *        reac_slave_pick_slot are new). reac_segment_refusal never says
  *        box-present-not-joining (#120).
+ *        The pacer keeps its cadence when the system clock is set back (#127):
+ *        reac_pacer_launch_queue_stale, _renewed and _bypass and the event
+ *        REAC_PEV_LAUNCH_QUEUE are new. The box role sends fresh audio in every frame: struct
+ *        reac_slave gains graph_quantum, which whoever fills tx_ring writes, and tx_trimmed.
  *        struct reac_pacer and struct reac_slave grew and their caller allocates them: a
  *        program is rebuilt, and the libreac-transport packages refuse a reac-pw below 1.0.46.
  *
