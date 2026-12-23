@@ -187,19 +187,34 @@ static size_t frag_frame(uint8_t *out, uint8_t seg, const uint8_t *body, unsigne
 	return len;
 }
 
-/* A downstream frame whose 480 samples are all distinct. */
-static size_t program_frame(uint8_t *out, uint16_t counter)
+/* 40 planes of samples, all distinct and none silent. */
+static void program_planes(float *planar[REAC_MAX_CHANNELS])
 {
 	static float planes[REAC_MAX_CHANNELS][REAC_SAMPLES_PER_PKT];
-	float *planar[REAC_MAX_CHANNELS];
 	for (int ch = 0; ch < REAC_MAX_CHANNELS; ch++) {
 		planar[ch] = planes[ch];
 		for (int s = 0; s < REAC_SAMPLES_PER_PKT; s++)
 			planes[ch][s] = (float)((ch * REAC_SAMPLES_PER_PKT + s + 1) * 1024 *
 			                        ((ch & 1) ? -1 : 1)) / 8388608.0f;
 	}
+}
+
+/* A downstream frame whose 480 samples are all distinct. */
+static size_t program_frame(uint8_t *out, uint16_t counter)
+{
+	float *planar[REAC_MAX_CHANNELS];
+	program_planes(planar);
 	return (size_t)reac_downstream_build(out, planar, REAC_MAX_CHANNELS,
 	                                     REAC_SAMPLES_PER_PKT, counter, DESK);
+}
+
+/* A box's return of `width` channels, unicast to us, with the same samples. */
+static size_t program_return(uint8_t *out, int width, uint16_t counter)
+{
+	float *planar[REAC_MAX_CHANNELS];
+	program_planes(planar);
+	return reac_ctrl_build_upstream_filler(out, OUR, BOX, counter, width, planar,
+	                                       REAC_SAMPLES_PER_PKT);
 }
 
 static uint8_t g_frame[2048];
@@ -1627,6 +1642,387 @@ static void gen_qdisc(void)
 	emit("qdisc", "state-error-and-no-buffer", &s);
 }
 
+/* ---- rx: the receive path ----
+ *
+ * The grammar of fuzz/fuzz_rx.c: the stream, the ring, then operations. The op byte: the
+ * low two bits are what follows (0 a frame as it is, 1 a frame the harness addresses, 3
+ * the caller names a peer), bit 2 the broadcast address (or, for a peer, the second MAC),
+ * bit 3 the second source MAC, bit 7 the ring emptied first. */
+#define RX_DOWNSTREAM  0
+#define RX_RETURN      1
+#define RX_NAMED       2
+#define RX_RING(n)     ((n) - 1)
+#define ROP_RAW        0
+#define ROP_FRAME      1
+#define ROP_WIDTH(k)   (2 | (k) << 4)   /* 8 channels for k = 1, 38 for k = 6 */
+#define ROP_PEER(m)    (3 | (m) << 2)
+#define ROP_BCAST      4
+#define ROP_SECOND     8
+#define ROP_DRAIN      0x80
+
+static void rx_seed(struct seed *s, unsigned flags, unsigned ring)
+{
+	put8(s, flags);
+	put8(s, RX_RING(ring));
+}
+
+static void rx_frame(struct seed *s, unsigned op, size_t n)
+{
+	put8(s, op);
+	put_rec(s, g_frame, n);
+}
+
+static void gen_rx(void)
+{
+	struct seed s = { 0 };
+	size_t n;
+	/* a desk's downstream, the same with the two bytes a mirror port leaves after it, and
+	 * a 40-wide return a box unicasts, which is as long as the downstream and is not it */
+	rx_seed(&s, RX_DOWNSTREAM, 32);
+	rx_frame(&s, ROP_FRAME | ROP_BCAST, program_frame(g_frame, 1));
+	n = program_frame(g_frame, 2);
+	g_frame[n] = 0x12;
+	g_frame[n + 1] = 0x34;
+	rx_frame(&s, ROP_FRAME | ROP_BCAST | ROP_DRAIN, n + 2);
+	rx_frame(&s, ROP_FRAME, program_return(g_frame, 40, 3));
+	emit("rx", "downstream", &s);
+	/* the broadcast of an 8-wide box, which is no downstream */
+	rx_seed(&s, RX_DOWNSTREAM, 32);
+	rx_frame(&s, ROP_FRAME | ROP_BCAST, program_return(g_frame, 8, 1));
+	emit("rx", "downstream-short", &s);
+	/* two desks on the wire and a receiver told which one is its own */
+	rx_seed(&s, RX_DOWNSTREAM | RX_NAMED, 32);
+	rx_frame(&s, ROP_FRAME | ROP_BCAST | ROP_SECOND, program_frame(g_frame, 1));
+	rx_frame(&s, ROP_FRAME | ROP_BCAST, program_frame(g_frame, 2));
+	emit("rx", "downstream-other-desk", &s);
+	/* a downstream whose end marker is gone: it passes the gate and does not decode */
+	rx_seed(&s, RX_DOWNSTREAM, 32);
+	n = program_frame(g_frame, 1);
+	g_frame[n - 1] = 0;
+	rx_frame(&s, ROP_RAW, n);
+	emit("rx", "downstream-bad-marker", &s);
+	/* a 16-wide box's return, then a second one */
+	rx_seed(&s, RX_RETURN, 32);
+	rx_frame(&s, ROP_FRAME, program_return(g_frame, 16, 1));
+	rx_frame(&s, ROP_FRAME, program_return(g_frame, 16, 2));
+	emit("rx", "return-16", &s);
+	/* the return narrows from 38 channels to 8 across the end of a 16-frame ring */
+	rx_seed(&s, RX_RETURN, 16);
+	rx_frame(&s, ROP_WIDTH(6), program_return(g_frame, 38, 1));
+	rx_frame(&s, ROP_WIDTH(1) | ROP_DRAIN, program_return(g_frame, 8, 2));
+	emit("rx", "return-narrows", &s);
+	/* a second box beside the one the receiver locked to */
+	rx_seed(&s, RX_RETURN, 32);
+	rx_frame(&s, ROP_FRAME, program_return(g_frame, 16, 1));
+	rx_frame(&s, ROP_FRAME | ROP_SECOND, program_return(g_frame, 16, 1));
+	emit("rx", "return-other-box", &s);
+	/* a master's own 40-wide broadcast is heard before the box: no lock on it */
+	rx_seed(&s, RX_RETURN, 32);
+	rx_frame(&s, ROP_FRAME | ROP_BCAST | ROP_SECOND, program_frame(g_frame, 1));
+	rx_frame(&s, ROP_FRAME, program_return(g_frame, 16, 1));
+	emit("rx", "return-broadcast-first", &s);
+	/* a frame cut to a length no box has, and to one channel */
+	rx_seed(&s, RX_RETURN, 32);
+	program_return(g_frame, 16, 1);
+	rx_frame(&s, ROP_FRAME, 100);
+	rx_frame(&s, ROP_FRAME, reac_ctrl_box_frame_len(1));
+	emit("rx", "return-no-box-width", &s);
+	/* a box the caller named, broadcasting twice, over an 8-frame ring too small for a
+	 * frame and full at the second; then the caller names another, and bytes that are no
+	 * REAC frame arrive */
+	rx_seed(&s, RX_RETURN | RX_NAMED, 8);
+	rx_frame(&s, ROP_FRAME | ROP_BCAST, program_return(g_frame, 16, 1));
+	rx_frame(&s, ROP_FRAME | ROP_BCAST, program_return(g_frame, 16, 2));
+	put8(&s, ROP_PEER(0));
+	put8(&s, ROP_PEER(1));
+	rx_frame(&s, ROP_FRAME | ROP_SECOND | ROP_DRAIN, program_return(g_frame, 16, 1));
+	memset(g_frame, 0, 60);
+	rx_frame(&s, ROP_RAW, 60);
+	emit("rx", "named-peer", &s);
+	free(s.p);
+}
+
+/* ---- ingest: the master's ingest ----
+ *
+ * The grammar of fuzz/fuzz_ingest.c. The op byte: the low two bits are what follows (0 a
+ * frame as it is, 1 a control frame around 32 block bytes, 2 one around a block the harness
+ * holds, 3 slots), bits 2-3 the source, bit 4 the broadcast address, bits 5-7 the width. */
+#define IOP_RAW        0
+#define IOP_BLOCK      1
+#define IOP_KNOWN      2
+#define IOP_SLOTS      3
+#define IOP_FROM(m)    ((m) << 2)       /* 0 the box, 1 and 2 two others, 3 the master */
+#define IOP_BCAST      0x10
+#define IOP_WIDE_40    (4 << 5)         /* the frame is 40 channels wide, else 8 */
+#define EVENT_RING     128              /* include/reac/transport/reac_pacer.h:232 */
+enum { K_DECL_16, K_DECL_40, K_GOODBYE, K_JOIN };
+static const uint8_t INGEST_US[6]  = { 0x02, 0x00, 0x00, 0x00, 0x00, 0x01 };
+static const uint8_t INGEST_BOX[6] = { 0x00, 0x40, 0xab, 0x01, 0x01, 0x01 };
+
+static void slots(struct seed *s, unsigned n)
+{
+	for (; n > 4096; n -= 4096) {
+		put8(s, IOP_SLOTS);
+		put16(s, 4095);
+	}
+	put8(s, IOP_SLOTS);
+	put16(s, n - 1);
+}
+
+static void known(struct seed *s, unsigned op, unsigned which)
+{
+	put8(s, IOP_KNOWN | op);
+	put8(s, which);
+}
+
+/* The 32 block bytes of a 34-byte window; the harness makes the checksum right. */
+static void block(struct seed *s, unsigned op, const uint8_t win[34])
+{
+	put8(s, IOP_BLOCK | op);
+	put(s, win + 2, 32);
+}
+
+/* The captured declaration at another strap, with `in_slots` slots of four inputs. */
+static void declaration(struct seed *s, unsigned op, unsigned strap, unsigned in_slots)
+{
+	uint8_t win[34];
+	memcpy(win, FX_L1_DECL_82, sizeof win);
+	win[2 + 7] = (uint8_t)strap;
+	for (unsigned i = 0; i < 12; i++)
+		win[2 + 8 + i] = i < in_slots ? 2 : 3;
+	block(s, op, win);
+}
+
+/* The hunt until a whole scene has gone out, the box's declaration, and the slots its
+ * enrolment takes at 4000 frames a second: the master holds the box after them. */
+#define SLOTS_HUNT     7712
+#define SLOTS_GRANT    8192
+static void established(struct seed *s)
+{
+	slots(s, SLOTS_HUNT);
+	known(s, IOP_FROM(0), K_DECL_16);
+	slots(s, SLOTS_GRANT);
+}
+
+static void gen_ingest(void)
+{
+	struct seed s = { 0 };
+	const struct reac_box_model *row = reac_box_catalogue_by_token("s0808");
+	uint8_t win[34] = { 0xcd, 0xea };
+	/* a box declares itself, is granted, answers and streams */
+	established(&s);
+	block(&s, IOP_FROM(0), FX_L1_BOX_HB);
+	known(&s, IOP_FROM(0), K_DECL_16);
+	put8(&s, IOP_RAW);
+	put_rec(&s, g_frame, frame_of(g_frame, reac_ctrl_box_frame_len(16), INGEST_US,
+	                              INGEST_BOX, 1, FX_FILLER));
+	slots(&s, 400);
+	emit("ingest", "established", &s);
+	/* the box answers the identity poll: firmware, REAC version, and its name in two
+	 * halves; then it says goodbye, and the page goes with it */
+	established(&s);
+	memcpy(win + 2, row->cc0016, 32);
+	block(&s, IOP_FROM(0), win);
+	memcpy(win + 2, row->cc001a, 32);
+	block(&s, IOP_FROM(0), win);
+	block(&s, IOP_FROM(0), FX_FRAG_FIRST);
+	block(&s, IOP_FROM(0), FX_FRAG_LAST);
+	known(&s, IOP_FROM(0), K_GOODBYE);
+	emit("ingest", "identity-page", &s);
+	/* the box leaves and joins again before it says what it is */
+	established(&s);
+	known(&s, IOP_FROM(0), K_GOODBYE);
+	slots(&s, SLOTS_HUNT);
+	known(&s, IOP_FROM(0) | IOP_BCAST, K_JOIN);
+	slots(&s, 400);
+	known(&s, IOP_FROM(0), K_DECL_16);
+	slots(&s, SLOTS_GRANT);
+	emit("ingest", "goodbye-rejoin", &s);
+	/* a join before the scene is whole is held until it is; then another box joins
+	 * while the first is being granted */
+	slots(&s, 100);
+	known(&s, IOP_FROM(0) | IOP_BCAST, K_JOIN);
+	slots(&s, 4000);
+	known(&s, IOP_FROM(1) | IOP_BCAST, K_JOIN);
+	slots(&s, 400);
+	emit("ingest", "join-held", &s);
+	/* a box floods its presence, joins, and is never heard again */
+	slots(&s, SLOTS_HUNT);
+	put8(&s, IOP_RAW);
+	put_rec(&s, g_frame, reac_ctrl_build_flood_filler(g_frame, BCAST, INGEST_BOX, 1, 8,
+	                                                  NULL, REAC_SAMPLES_PER_PKT));
+	known(&s, IOP_FROM(0) | IOP_BCAST, K_JOIN);
+	slots(&s, 32768);
+	emit("ingest", "join-silence", &s);
+	/* a box of 40 inputs, then the same box as one of 16 */
+	slots(&s, SLOTS_HUNT);
+	known(&s, IOP_FROM(0) | IOP_WIDE_40, K_DECL_40);
+	slots(&s, SLOTS_GRANT);
+	known(&s, IOP_FROM(0), K_DECL_16);
+	slots(&s, SLOTS_GRANT);
+	emit("ingest", "wide-first", &s);
+	/* an established box, and one frame of another source: its declaration, its goodbye,
+	 * its join and an identity page of its own */
+	established(&s);
+	known(&s, IOP_FROM(1), K_DECL_40);
+	emit("ingest", "other-declaration", &s);
+	established(&s);
+	known(&s, IOP_FROM(1), K_GOODBYE);
+	emit("ingest", "other-goodbye", &s);
+	established(&s);
+	known(&s, IOP_FROM(1) | IOP_BCAST, K_JOIN);
+	emit("ingest", "other-join", &s);
+	established(&s);
+	memcpy(win + 2, row->cc0016, 32);
+	block(&s, IOP_FROM(1), win);
+	emit("ingest", "other-identity", &s);
+	/* two declarations whose cells run past 0x2f: 16 inputs at strap 3 start past it, 40
+	 * at strap 2 end past it */
+	slots(&s, SLOTS_HUNT);
+	declaration(&s, IOP_FROM(0), 3, 4);
+	emit("ingest", "strap-3-16-in", &s);
+	slots(&s, SLOTS_HUNT);
+	declaration(&s, IOP_FROM(0) | IOP_WIDE_40, 2, 10);
+	emit("ingest", "strap-2-40-in", &s);
+	/* more goodbyes than the event ring holds, and nobody to read it */
+	for (int i = 0; i < EVENT_RING + 2; i++)
+		known(&s, IOP_FROM(0), K_GOODBYE);
+	emit("ingest", "event-ring-full", &s);
+	/* every captured frame as it arrived; one whose block does not close, one from the
+	 * master's own address, and one with nothing behind its addresses */
+	for (size_t i = 0; i < N_FIXTURES; i++) {
+		put8(&s, IOP_RAW);
+		put_rec(&s, g_frame, fixture_frame(g_frame, &FIXTURES[i], (uint16_t)i));
+	}
+	put8(&s, IOP_RAW);
+	{
+		size_t n = fixture_frame(g_frame, &FIXTURES[9], 1);
+		g_frame[BLK(31)] ^= 0xff;
+		put_rec(&s, g_frame, n);
+	}
+	known(&s, IOP_FROM(3), K_DECL_16);
+	put8(&s, IOP_RAW);
+	put_rec(&s, g_frame, 14);
+	put8(&s, IOP_RAW);
+	put_rec(&s, g_frame, 13);
+	emit("ingest", "fixtures", &s);
+	free(s.p);
+}
+
+/* ---- tap: the tap's survey ----
+ *
+ * The grammar of fuzz/fuzz_tap.c. The op byte: bit 0 a frame the harness addresses (else the
+ * bytes as they are), bit 1 the broadcast address, bits 2-5 the source, bit 6 the length
+ * snapped to a box width. */
+#define TOP_RAW        0
+#define TOP_FRAME      1
+#define TOP_BCAST      2
+#define TOP_FROM(m)    ((m) << 2)
+#define TOP_WIDTH      0x40
+
+static void tap_frame(struct seed *s, unsigned op, unsigned usec, size_t n)
+{
+	put8(s, op);
+	put16(s, (unsigned)n);
+	put16(s, usec);
+	put(s, g_frame, n);
+}
+
+static void gen_tap(void)
+{
+	struct seed s = { 0 };
+	const size_t w8 = reac_ctrl_box_frame_len(8);
+	size_t n;
+	/* a desk's downstream at 48 kHz, one frame of it delivered twice by a mirror port,
+	 * the second copy with two bytes more; and its announce */
+	put8(&s, 0);
+	for (unsigned i = 0; i < 4; i++)
+		tap_frame(&s, TOP_FRAME | TOP_BCAST | TOP_FROM(1), 250,
+		          program_frame(g_frame, (uint16_t)i));
+	n = program_frame(g_frame, 4);
+	tap_frame(&s, TOP_FRAME | TOP_BCAST | TOP_FROM(1), 250, n);
+	/* the copy keeps its marker and carries two bytes behind it: as it is, not
+	 * addressed again */
+	memcpy(g_frame + 6, "\x00\x40\xab\xc4\x80\x41", 6);
+	g_frame[n] = 0x12;
+	g_frame[n + 1] = 0x34;
+	tap_frame(&s, TOP_RAW, 1, n + 2);
+	tap_frame(&s, TOP_FRAME | TOP_BCAST | TOP_FROM(1), 250,
+	          fixture_frame(g_frame, &FIXTURES[1], 5));
+	emit("tap", "desk-and-twin", &s);
+	/* a desk proven by its announce, whose counter then jumps past a whole cadence */
+	put8(&s, 0);
+	tap_frame(&s, TOP_FRAME | TOP_BCAST | TOP_FROM(1), 250,
+	          fixture_frame(g_frame, &FIXTURES[1], 0));
+	tap_frame(&s, TOP_FRAME | TOP_BCAST | TOP_FROM(1), 250, program_frame(g_frame, 40000));
+	emit("tap", "desk-counter-jump", &s);
+	/* two broadcasts a microsecond apart whose counters are 40000 apart: a pace no int
+	 * holds */
+	put8(&s, 0);
+	for (unsigned i = 0; i < 2; i++) {
+		n = program_return(g_frame, 16, (uint16_t)(i * 40000));
+		tap_frame(&s, TOP_FRAME | TOP_BCAST | TOP_FROM(1), 1, n);
+	}
+	emit("tap", "counter-jump", &s);
+	/* a box's return, then a master's announce from the same source */
+	put8(&s, 0);
+	tap_frame(&s, TOP_FRAME | TOP_FROM(1), 250, program_return(g_frame, 8, 1));
+	tap_frame(&s, TOP_FRAME | TOP_BCAST | TOP_FROM(1), 250,
+	          fixture_frame(g_frame, &FIXTURES[1], 2));
+	emit("tap", "box-then-announce", &s);
+	/* a box floods, unproven, and declares itself; then the captured declaration again and
+	 * a scene push, each cut to its control block */
+	put8(&s, 0);
+	tap_frame(&s, TOP_FRAME | TOP_BCAST | TOP_FROM(1), 250, program_return(g_frame, 16, 1));
+	tap_frame(&s, TOP_FRAME | TOP_FROM(1), 250, fixture_frame(g_frame, &FIXTURES[9], 2));
+	fixture_frame(g_frame, &FIXTURES[9], 3);
+	tap_frame(&s, TOP_FRAME | TOP_FROM(1), 250, 60);
+	fixture_frame(g_frame, &FIXTURES[3], 4);
+	tap_frame(&s, TOP_FRAME | TOP_BCAST | TOP_FROM(1), 250, 60);
+	emit("tap", "box-declares", &s);
+	/* twelve sources for nine places, the first of them the tap's own host; broadcasts
+	 * and returns in turn */
+	put8(&s, 1);
+	for (unsigned m = 0; m < 12; m++) {
+		n = program_return(g_frame, 8, (uint16_t)m);
+		tap_frame(&s, TOP_FRAME | TOP_FROM(m) | (m & 1 ? TOP_BCAST : 0), 125, n);
+	}
+	emit("tap", "twelve-sources", &s);
+	/* a source of zeros, and a tap that was not told its host's MAC */
+	put8(&s, 0);
+	n = program_return(g_frame, 8, 1);
+	memset(g_frame + 6, 0, 6);
+	tap_frame(&s, TOP_RAW, 125, n);
+	emit("tap", "self-unset", &s);
+	/* a return whose control block does not close: nothing in it says box but the
+	 * address it was sent to; and the same as another source's broadcast, which says
+	 * nothing at all */
+	put8(&s, 0);
+	n = fixture_frame(g_frame, &FIXTURES[8], 1);
+	g_frame[BLK(31)] ^= 0xff;
+	tap_frame(&s, TOP_FRAME | TOP_FROM(1), 125, n);
+	tap_frame(&s, TOP_FRAME | TOP_BCAST | TOP_FROM(2), 125, n);
+	emit("tap", "unverified", &s);
+	/* three channels wide, which no box is */
+	put8(&s, 0);
+	program_return(g_frame, 8, 1);
+	tap_frame(&s, TOP_FRAME | TOP_FROM(1), 125, reac_ctrl_box_frame_len(3));
+	/* the harness's own choice of a box width: 8 channels for 3 */
+	program_return(g_frame, 8, 1);
+	put8(&s, TOP_FRAME | TOP_WIDTH | TOP_FROM(1));
+	put16(&s, 3);
+	put16(&s, 125);
+	put(&s, g_frame, w8);
+	emit("tap", "three-wide", &s);
+	/* bytes with another ethertype, and fewer than an Ethernet header */
+	put8(&s, 0);
+	memset(g_frame, 0, 40);
+	tap_frame(&s, TOP_RAW, 9, 40);
+	tap_frame(&s, TOP_RAW, 9, 13);
+	emit("tap", "not-reac", &s);
+	free(s.p);
+}
+
 int main(int argc, char **argv)
 {
 	if (argc != 2) {
@@ -1645,5 +2041,8 @@ int main(int argc, char **argv)
 	gen_grant();
 	gen_pcap();
 	gen_qdisc();
+	gen_rx();
+	gen_ingest();
+	gen_tap();
 	return 0;
 }
