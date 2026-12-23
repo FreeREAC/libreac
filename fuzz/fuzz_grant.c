@@ -60,7 +60,7 @@
  * (cdea 04 03 0014; record 12 12 01 00 is the ACK of the box's join, record
  * 12 12 00 00 is the marker before group B). Copied from the measured bytes, so
  * the harness does not take them from the library it checks.
- * contract: include/reac/reac_ctrlblk.h:908-930 (the sweep's order and
+ * contract: include/reac/reac_ctrlblk.h:919-930 (the sweep's order and
  * REAC_GRANT_HEAD_ACK, REAC_GRANT_HEAD_MARK); reac.ksy `join_grant_data` (a master
  * sends 06 00 01 00) */
 static const uint8_t HEAD_ACK[34] = {
@@ -99,13 +99,13 @@ static void check_row(const uint8_t row[34])
 	/* Each sweep row is a cd ea link-4 SINGLE, and its block [2..33] sums to 0.
 	 * contract: reac.ksy `frame_type` (0xcdea: control); include/reac/reac_grant.h:4
 	 * (the cdea 04 03 grant), include/reac/reac_ctrlblk.h:46, :66-70
-	 * mutant: include/reac/reac_ctrlblk.h:931 `0xcd` -> `0xce`
+	 * mutant: include/reac/reac_ctrlblk.h:942 `0xcd` -> `0xce`
 	 * input: box-base0-w8
-	 * mutant: include/reac/reac_ctrlblk.h:931 `0xea` -> `0xeb`
+	 * mutant: include/reac/reac_ctrlblk.h:942 `0xea` -> `0xeb`
 	 * input: box-base0-w8
-	 * mutant: include/reac/reac_ctrlblk.h:931 `0x03` -> `0x02`
+	 * mutant: include/reac/reac_ctrlblk.h:942 `0x03` -> `0x02`
 	 * input: box-base0-w8
-	 * mutant: include/reac/reac_ctrlblk.h:933 `0x78` -> `0x79`
+	 * mutant: include/reac/reac_ctrlblk.h:944 `0x78` -> `0x79`
 	 * input: box-base0-w8 */
 	if (row[0] != 0xcd || row[1] != 0xea || row[2] != REAC_LINK_RECORD ||
 	    row[3] != REAC_SEG_SINGLE || (s & 0xff) != 0)
@@ -123,14 +123,14 @@ static void check_groupa(const uint8_t row[34], uint8_t ch, uint8_t param,
 	/* The row parses as HEADAMP for this channel, parameter and effective value,
 	 * and its inner record and block checksums close. The value 0 for width 40
 	 * is caught only because rows is a u8: a 40-wide sweep needs 128 rows.
-	 * contract: include/reac/reac_ctrlblk.h:819-821 (group A: one head-amp record
+	 * contract: include/reac/reac_ctrlblk.h:830-821 (group A: one head-amp record
 	 * per allocated channel per parameter), include/reac/reac_grant.h:100-103 (the
 	 * value is tx's cell when set, else the default)
 	 * mutant: src/reac_ctrlblk.c:326 `REAC_CTRL_HEADAMP` -> `REAC_CTRL_GRANT`
 	 * input: box-base0-w8
-	 * mutant: src/reac_ctrlblk.c:1461 `base + c` -> `base + c - 1`
+	 * mutant: src/reac_ctrlblk.c:1488 `base + c` -> `base + c - 1`
 	 * input: box-base0-w8
-	 * mutant: src/reac_ctrlblk.c:1455 `base, p, values[p]` -> `base, p ^ (p < 2), values[p]`
+	 * mutant: src/reac_ctrlblk.c:1482 `base, p, values[p]` -> `base, p ^ (p < 2), values[p]`
 	 * input: box-base0-w8
 	 * mutant: src/reac_grant.c:168 `reac_grant_headamp_value(tx, ch, p);` -> `w == REAC_GRANT_MAX_WIDTH ? 0 : reac_grant_headamp_value(tx, ch, p);`
 	 * input: box-base0-w40-rows128
@@ -152,7 +152,7 @@ static void check_groupa(const uint8_t row[34], uint8_t ch, uint8_t param,
 	 * contract: include/reac/reac_ctrlblk.h:53-55 (the 7-bit DT1 sum), :105-108 (the
 	 * record runs frame[34..39]). A record window that the builder and the verifier
 	 * both read wrong keeps the check above true.
-	 * mutant: src/reac_ctrlblk.c:811 `HEADAMP_REC_LEN  6` -> `HEADAMP_REC_LEN  7`
+	 * mutant: src/reac_ctrlblk.c:838 `HEADAMP_REC_LEN  6` -> `HEADAMP_REC_LEN  7`
 	 * input: box-base0-w8 */
 	if ((s & 0x7f) != 0)
 		abort();
@@ -303,9 +303,9 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		/* The sweep has SWEEP_LEN(width) rows, and is refused when the buffer is
 		 * smaller.
 		 * contract: include/reac/reac_grant.h:62-65, :96-98
-		 * mutant: src/reac_ctrlblk.c:1426 `max < n` -> `max <= n`
+		 * mutant: src/reac_ctrlblk.c:1453 `max < n` -> `max <= n`
 		 * input: box-base0-w40-rows128
-		 * mutant: src/reac_ctrlblk.c:1467 `return k;` -> `return k + 1;`
+		 * mutant: src/reac_ctrlblk.c:1494 `return k;` -> `return k + 1;`
 		 * input: box-base0-w8 */
 		if (n != (rows >= want ? want : -1))
 			abort();
@@ -314,14 +314,14 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 				check_row(sweep[k]);
 			/* Row 0 is HEAD_ACK and row 4 is HEAD_MARK, byte for byte. Both frames
 			 * pass check_row, so only this check sees them swapped.
-			 * mutant: src/reac_ctrlblk.c:1453 `GRANT_HEAD_ACK` -> `GRANT_HEAD_MARK`
+			 * mutant: src/reac_ctrlblk.c:1480 `GRANT_HEAD_ACK` -> `GRANT_HEAD_MARK`
 			 * input: box-base0-w8
-			 * mutant: src/reac_ctrlblk.c:1457 `GRANT_HEAD_MARK` -> `GRANT_HEAD_ACK`
+			 * mutant: src/reac_ctrlblk.c:1484 `GRANT_HEAD_MARK` -> `GRANT_HEAD_ACK`
 			 * input: box-base0-w8 */
 			if (memcmp(sweep[0], HEAD_ACK, 34) != 0 || memcmp(sweep[4], HEAD_MARK, 34) != 0)
 				abort();
 			/* HEAD_ACK | A[base].0..2 | HEAD_MARK | B x6 | A[base+1..].0..2
-			 * contract: include/reac/reac_ctrlblk.h:908-914 (the sweep's order) */
+			 * contract: include/reac/reac_ctrlblk.h:919-914 (the sweep's order) */
 			for (uint8_t p = 0; p < REAC_HEADAMP_NPARAMS; p++)
 				check_groupa(sweep[1 + p], a.base, p, tx,
 				             want_of(was_set, set_to, a.base, p));
@@ -333,9 +333,9 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 			for (int i = 0; i < REAC_GRANT_GROUPB_LEN; i++) {
 				uint8_t poll[34];
 				/* Group B is the identity poll, byte for byte.
-				 * mutant: src/reac_ctrlblk.c:1459 `GRANT_GROUPB[i]` -> `GRANT_GROUPB[5 - i]`
+				 * mutant: src/reac_ctrlblk.c:1486 `GRANT_GROUPB[i]` -> `GRANT_GROUPB[5 - i]`
 				 * input: box-base0-w8
-				 * mutant: src/reac_ctrlblk.c:1339 `i >= REAC_GRANT_GROUPB_LEN` -> `i >= REAC_GRANT_GROUPB_LEN - 1`
+				 * mutant: src/reac_ctrlblk.c:1366 `i >= REAC_GRANT_GROUPB_LEN` -> `i >= REAC_GRANT_GROUPB_LEN - 1`
 				 * input: box-base0-w8 */
 				if (reac_ctrl_identity_poll_block(i, poll) != 0 ||
 				    memcmp(poll, sweep[5 + i], 34) != 0)
@@ -348,9 +348,9 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 				 * contract: include/reac/reac_ctrlblk.h:611-613 (0x0000 (4),
 				 * 0x0600 (8), 0x1000 (17), 0x1011 (9), 0x1100 (17), 0x1111 (9)),
 				 * include/reac/reac_grant.h:17 (marker 12 11, TAG 05 00)
-				 * mutant: src/reac_ctrlblk.c:1329 `0x00, 0x00, 0x04, 0x77` -> `0x04, 0x00, 0x00, 0x77`
+				 * mutant: src/reac_ctrlblk.c:1356 `0x00, 0x00, 0x04, 0x77` -> `0x04, 0x00, 0x00, 0x77`
 				 * input: box-base0-w8
-				 * mutant: src/reac_ctrlblk.c:1331 `0x10, 0x00, 0x11, 0x5a` -> `0x10, 0x01, 0x10, 0x5a`
+				 * mutant: src/reac_ctrlblk.c:1358 `0x10, 0x00, 0x11, 0x5a` -> `0x10, 0x01, 0x10, 0x5a`
 				 * input: box-base0-w8 */
 				if (memcmp(sweep[5 + i] + 16, (const uint8_t[]){ 0x12, 0x11, 0x05, 0x00 }, 4) != 0 ||
 				    memcmp(sweep[5 + i] + 20, POLL[i], 3) != 0)

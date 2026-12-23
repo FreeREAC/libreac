@@ -236,7 +236,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		/* The ring never holds more than its capacity less the one empty slot.
 		 * contract: include/reac/transport/reac_ring.h:28-50 (the mask is the capacity
 		 * less one, and the consumer sees the frames available)
-		 * mutant: transport/src/reac_ring.c:57 `(h - t) & r->mask` -> `h - t`
+		 * mutant: transport/src/reac_ring.c:49 `(h - t) & r->mask` -> `h - t`
 		 * input: return-narrows
 		 */
 		if (after > ring.mask)
@@ -253,9 +253,9 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		}
 		/* Twelve samples, or what there was room for.
 		 * contract: include/reac/transport/reac_ring.h:17-21 (a full ring drops the newest)
-		 * mutant: transport/src/reac_ring.c:103 `w = free_slots;` -> ``
+		 * mutant: transport/src/reac_ring.c:95 `w = free_slots;` -> ``
 		 * input: named-peer
-		 * mutant: transport/src/reac_ring.c:63 `r->mask - ` -> `r->capacity - `
+		 * mutant: transport/src/reac_ring.c:55 `r->mask - ` -> `r->capacity - `
 		 * input: named-peer
 		 */
 		if (after - before != (room < SAMPLES ? room : SAMPLES))
@@ -280,7 +280,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 				abort();
 			/* Twelve samples were there, so twelve are read.
 			 * contract: include/reac/transport/reac_ring.h:78-82 (the samples read)
-			 * mutant: transport/src/reac_ring.c:126 `avail < n ? avail : n` -> `avail < n ? avail : n - 1`
+			 * mutant: transport/src/reac_ring.c:118 `avail < n ? avail : n` -> `avail < n ? avail : n - 1`
 			 * input: return-16
 			 */
 			if (reac_ring_read_planar(&ring, dst, WIDTH_MAX, SAMPLES) != SAMPLES)
@@ -294,9 +294,9 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 					/* The second record is the sabotage patch fuzz/sabotage/rx.patch.
 					 * mutant: transport/src/reac_rx.c:118 `(ch * ns + s) * 3` -> `(s * nch + ch) * 3`
 					 * input: downstream
-					 * mutant: transport/src/reac_ring.c:76 `c = src_channels` -> `c = src_channels + 1`
+					 * mutant: transport/src/reac_ring.c:68 `c = src_channels` -> `c = src_channels + 1`
 					 * input: return-narrows
-					 * mutant: transport/src/reac_ring.c:115 `(pos + 1) & r->mask` -> `pos + 1`
+					 * mutant: transport/src/reac_ring.c:107 `(pos + 1) & r->mask` -> `pos + 1`
 					 * input: return-narrows
 					 */
 					if (memcmp(&rows[c][s], &want_s, sizeof want_s) != 0)
