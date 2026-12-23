@@ -952,8 +952,8 @@ const char *reac_pacer_backend_refusal(const struct reac_pacer *p);
  * The library does not do it: it needs CAP_NET_ADMIN and it waits for the kernel.
  *
  * A `tc` DROP DOES NOT STOP THESE FRAMES. What is sent past the queue is sent past the
- * device's egress filters too, so while a hold lasts a clsact drop does not keep this
- * master silent. Stop the pacer on a port that must send nothing. */
+ * device's egress filters too. A daemon that keeps a port silent with a clsact drop
+ * forbids that way first: reac_pacer_launch_queue_bypass(). */
 
 /* Does the queue refuse? 0 while it is usable, or not in use; otherwise the number of this
  * hold. Read it BEFORE the queue is replaced.

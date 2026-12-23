@@ -1654,7 +1654,6 @@ static void pacer_launch_queue(struct reac_pacer *p, uint32_t hold, int renewed,
 	uint8_t blk[32] = { 0 };
 	for (int i = 0; i < 8; i++)
 		blk[i] = (uint8_t)(by_ns >> (8 * i));
-	(void)reac_etf_bypass(reac_handle_fd(p->handle), hold != 0);
 	atomic_store_explicit(&p->handle->etf_stale, hold, memory_order_release);
 	pev_push(p, REAC_PEV_LAUNCH_QUEUE, hold != 0, (uint8_t)renewed, NULL, blk);
 }
@@ -1709,6 +1708,7 @@ static void *pacer_loop(void *arg)
 	/* A HOLD: the clock was set back and the etf queue refuses every launch time. Not 0
 	 * while it lasts, and then the CLOCK_TAI hand-down at which the launch grid stopped. */
 	uint64_t etf_held = 0;
+	int etf_past = 0;                    /* the socket's PACKET_QDISC_BYPASS */
 	uint32_t etf_hold = 0;         /* how many holds there have been */
 	uint64_t etf_fill = 0;         /* slots that may still go out early, to fill a lead */
 	uint64_t deadline;
@@ -1769,6 +1769,13 @@ static void *pacer_loop(void *arg)
 				pacer_launch_queue(p, ++etf_hold, 0, ahead);
 				wake = deadline = mono_ns();
 			}
+		}
+		/* Past the queue while it refuses, and only while the daemon allows it: a frame
+		 * that skips the queue skips the drop that keeps a port silent. */
+		int past = etf_held && !atomic_load_explicit(&h->etf_no_bypass, memory_order_acquire);
+		if (past != etf_past) {
+			(void)reac_etf_bypass(reac_handle_fd(p->handle), past);
+			etf_past = past;
 		}
 		struct timespec d = { wake / 1000000000ull, wake % 1000000000ull };
 		/* Re-arm the SAME absolute deadline if interrupted (belt-and-braces: all
