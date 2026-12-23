@@ -1,0 +1,12 @@
+Breaks the check of fuzz/fuzz_rx.c:302 (every row above the width of the frame is silent).
+Caught by the seed input "return-narrows" of fuzz_rx.
+
+diff --git a/transport/src/reac_ring.c b/transport/src/reac_ring.c
+index 8597ae9..13b0581 100644
+--- a/transport/src/reac_ring.c
++++ b/transport/src/reac_ring.c
+@@ -75,3 +75,3 @@ uint32_t reac_ring_write(struct reac_ring *r, const float *planar, uint32_t n,
+ 		 * this runs on a width change, not per frame. */
+-		for (uint32_t c = src_channels; c < r->wrote_channels; c++)
++		for (uint32_t c = src_channels + 1; c < r->wrote_channels; c++)
+ 			memset(r->buf + (size_t)c * r->capacity, 0,

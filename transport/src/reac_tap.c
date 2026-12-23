@@ -21,6 +21,7 @@
 #include <reac/reac_upstream.h>
 #include <reac/pcap_source.h>
 
+#include <limits.h>
 #include <string.h>
 #include <stdio.h>
 #include <time.h>
@@ -104,7 +105,13 @@ static int stream_fps(const struct reac_tap_stream *st)
 	const uint64_t advance = st->frames + st->gaps;
 	if (advance < 2 || !st->first_ts_usec || st->last_ts_usec <= st->first_ts_usec)
 		return 0;
-	return (int)((double)(advance - 1) * 1e6 / (double)(st->last_ts_usec - st->first_ts_usec) + 0.5);
+	/* SATURATING. A counter that jumped between two frames read microseconds apart (a
+	 * peer that restarted its count, a backlog read in one burst) gives a pace no int
+	 * holds, and converting such a double is undefined. Every pace above the fastest a
+	 * segment has snaps to that one (reac_rate_snap), so the ceiling changes no answer. */
+	const double fps = (double)(advance - 1) * 1e6 /
+	                   (double)(st->last_ts_usec - st->first_ts_usec) + 0.5;
+	return fps >= (double)INT_MAX ? INT_MAX : (int)fps;
 }
 
 /* THE HOLD'S LIMIT (reac_arbitration.h): ONE MASTER-ONLY CADENCE, IN FRAMES AT THE
