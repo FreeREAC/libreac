@@ -539,12 +539,14 @@ test-transport: tests/test_frame_ring_init.c tests/test_tap.c tests/test_rx_twin
 #                               check no seed reaches
 #   make fuzz-checks-selftest   the floor's own guards on inputs built to break them
 #   make fuzz-corpus            regenerate fuzz/corpus/ from the test fixtures
-#   make fuzz-transport-run     the three harnesses of libreac-transport's frame readers,
-#                               FUZZ_TIME seconds each from their seeds
 FUZZ_CC        ?= clang
 FUZZ_TIME      ?= 60
 FUZZ_BUILD     := $(BUILD_DIR)/fuzz
-FUZZ_HARNESSES := decode ctrl identity disco scene boxreg knock grant pcap qdisc
+# The harnesses of libreac-transport's frame readers: the receive path, the master's ingest
+# and the tap's survey. They are three of the harnesses, and link one more archive.
+FUZZ_TRANSPORT_HARNESSES := rx ingest tap
+FUZZ_HARNESSES := decode ctrl identity disco scene boxreg knock grant pcap qdisc \
+                  $(FUZZ_TRANSPORT_HARNESSES)
 FUZZ_SAN       := -fsanitize=address,undefined -fno-sanitize-recover=all
 FUZZ_CFLAGS    := -O1 -g -std=c11 -Wall -Wextra -fno-omit-frame-pointer $(FUZZ_SAN)
 FUZZ_BINS      := $(FUZZ_HARNESSES:%=$(FUZZ_BUILD)/fuzz_%)
@@ -588,23 +590,17 @@ $(FUZZ_BUILD)/fuzz_qdisc: fuzz/fuzz_qdisc.c fuzz/fuzz.h $(FUZZ_QDISC_HDR) \
 	$(FUZZ_CC) $(FUZZ_CFLAGS) -fsanitize=fuzzer -MMD -MP -MF $@.d $(INC) $< \
 	    $(FUZZ_BUILD)/obj/transport/reac_etf_qdisc.o $(FUZZ_BUILD)/libreac.a -lm -o $@
 
-fuzz: $(FUZZ_BUILD)/libreac.a $(FUZZ_BINS)
-
-fuzz-run: fuzz
-	FUZZ_BUILD=$(FUZZ_BUILD) FUZZ_TIME=$(FUZZ_TIME) fuzz/run.sh $(FUZZ_HARNESSES)
-
-# The harnesses of libreac-transport's frame readers (fuzz/README.md, "The transport
-# harnesses"): the receive path, the master's ingest and the tap's survey. They link the
-# transport sources as they are, from an archive of their own: fuzz_qdisc's object of
-# reac_etf_qdisc.c has its socket calls renamed and cannot be shared with them.
-FUZZ_TRANSPORT_HARNESSES := rx ingest tap
-FUZZ_TR_BINS := $(FUZZ_TRANSPORT_HARNESSES:%=$(FUZZ_BUILD)/fuzz_%)
-FUZZ_TR_OBJS := $(patsubst $(TRANSPORT_SRC_DIR)/%.c,$(FUZZ_BUILD)/tobj/%.o,$(wildcard $(TRANSPORT_SRC_DIR)/*.c))
+# The three transport harnesses link the transport sources as they are, in each of the
+# three fuzz builds from an archive of its own: fuzz_qdisc's object of reac_etf_qdisc.c has
+# its socket calls renamed and cannot be shared with them.
+FUZZ_TR_FLAGS  := -D_GNU_SOURCE $(INC) -I$(TRANSPORT_SRC_DIR)
+FUZZ_TR_NAMES  := $(patsubst $(TRANSPORT_SRC_DIR)/%.c,%.o,$(wildcard $(TRANSPORT_SRC_DIR)/*.c))
+FUZZ_TR_OBJS   := $(FUZZ_TR_NAMES:%=$(FUZZ_BUILD)/tobj/%)
+FUZZ_TR_BINS   := $(FUZZ_TRANSPORT_HARNESSES:%=$(FUZZ_BUILD)/fuzz_%)
 
 $(FUZZ_BUILD)/tobj/%.o: $(TRANSPORT_SRC_DIR)/%.c
 	@mkdir -p $(dir $@)
-	$(FUZZ_CC) $(FUZZ_CFLAGS) -D_GNU_SOURCE -fsanitize=fuzzer-no-link -MMD -MP $(INC) \
-	    -I$(TRANSPORT_SRC_DIR) -c $< -o $@
+	$(FUZZ_CC) $(FUZZ_CFLAGS) -fsanitize=fuzzer-no-link -MMD -MP $(FUZZ_TR_FLAGS) -c $< -o $@
 
 -include $(FUZZ_TR_OBJS:.o=.d)
 
@@ -613,16 +609,13 @@ $(FUZZ_BUILD)/libreac-transport.a: $(FUZZ_TR_OBJS)
 
 $(FUZZ_TR_BINS): $(FUZZ_BUILD)/fuzz_%: fuzz/fuzz_%.c fuzz/fuzz.h \
                  $(FUZZ_BUILD)/libreac-transport.a $(FUZZ_BUILD)/libreac.a
-	$(FUZZ_CC) $(FUZZ_CFLAGS) -D_GNU_SOURCE -fsanitize=fuzzer -MMD -MP -MF $@.d $(INC) \
-	    -I$(TRANSPORT_SRC_DIR) $< $(FUZZ_BUILD)/libreac-transport.a $(FUZZ_BUILD)/libreac.a \
-	    -lm -lpthread -o $@
+	$(FUZZ_CC) $(FUZZ_CFLAGS) -fsanitize=fuzzer -MMD -MP -MF $@.d $(FUZZ_TR_FLAGS) $< \
+	    $(FUZZ_BUILD)/libreac-transport.a $(FUZZ_BUILD)/libreac.a -lm -lpthread -o $@
 
--include $(FUZZ_TR_BINS:=.d)
+fuzz: $(FUZZ_BUILD)/libreac.a $(FUZZ_BINS)
 
-fuzz-transport: $(FUZZ_TR_BINS)
-
-fuzz-transport-run: fuzz-transport
-	FUZZ_BUILD=$(FUZZ_BUILD) FUZZ_TIME=$(FUZZ_TIME) fuzz/run.sh $(FUZZ_TRANSPORT_HARNESSES)
+fuzz-run: fuzz
+	FUZZ_BUILD=$(FUZZ_BUILD) FUZZ_TIME=$(FUZZ_TIME) fuzz/run.sh $(FUZZ_HARNESSES)
 
 fuzz-sabotage:
 	FUZZ_BUILD=$(FUZZ_BUILD) MAKE="$(MAKE)" fuzz/sabotage.sh $(FUZZ_HARNESSES)
@@ -668,6 +661,24 @@ $(REC_BUILD)/fuzz_qdisc: fuzz/fuzz_qdisc.c fuzz/fuzz.h fuzz/records-abort.h $(FU
 	    $(REC_BUILD)/records-main.o $(REC_BUILD)/obj/transport/reac_etf_qdisc.o \
 	    $(REC_BUILD)/libreac.a -lm -o $@
 
+REC_TR_OBJS    := $(FUZZ_TR_NAMES:%=$(REC_BUILD)/tobj/%)
+REC_TR_BINS    := $(FUZZ_TRANSPORT_HARNESSES:%=$(REC_BUILD)/fuzz_%)
+
+$(REC_BUILD)/tobj/%.o: $(TRANSPORT_SRC_DIR)/%.c
+	@mkdir -p $(dir $@)
+	$(FUZZ_CC) $(REC_CFLAGS) -MMD -MP $(FUZZ_TR_FLAGS) -c $< -o $@
+
+-include $(REC_TR_OBJS:.o=.d)
+
+$(REC_BUILD)/libreac-transport.a: $(REC_TR_OBJS)
+	$(AR) rcs $@ $(REC_TR_OBJS)
+
+$(REC_TR_BINS): $(REC_BUILD)/fuzz_%: fuzz/fuzz_%.c fuzz/fuzz.h fuzz/records-abort.h \
+                $(REC_BUILD)/records-main.o $(REC_BUILD)/libreac-transport.a $(REC_BUILD)/libreac.a
+	$(FUZZ_CC) $(REC_CFLAGS) -include fuzz/records-abort.h -MMD -MP -MF $@.d $(FUZZ_TR_FLAGS) $< \
+	    $(REC_BUILD)/records-main.o $(REC_BUILD)/libreac-transport.a $(REC_BUILD)/libreac.a \
+	    -lm -lpthread -o $@
+
 fuzz-records:
 	REC_BUILD=$(REC_BUILD) MAKE="$(MAKE)" fuzz/records.sh $(FUZZ_HARNESSES)
 
@@ -704,6 +715,26 @@ $(FUZZ_COV_BUILD)/fuzz_qdisc: fuzz/fuzz_qdisc.c fuzz/fuzz.h $(FUZZ_QDISC_HDR) \
                               $(FUZZ_COV_BUILD)/obj/transport/reac_etf_qdisc.o $(FUZZ_COV_BUILD)/libreac.a
 	$(FUZZ_CC) $(FUZZ_COV_FLAGS) -fsanitize=fuzzer $(INC) $< \
 	    $(FUZZ_COV_BUILD)/obj/transport/reac_etf_qdisc.o $(FUZZ_COV_BUILD)/libreac.a -lm -o $@
+
+FUZZ_COV_TR_OBJS := $(FUZZ_TR_NAMES:%=$(FUZZ_COV_BUILD)/tobj/%)
+FUZZ_COV_TR_BINS := $(FUZZ_TRANSPORT_HARNESSES:%=$(FUZZ_COV_BUILD)/fuzz_%)
+
+$(FUZZ_COV_BUILD)/tobj/%.o: $(TRANSPORT_SRC_DIR)/%.c
+	@mkdir -p $(dir $@)
+	$(FUZZ_CC) $(FUZZ_COV_FLAGS) -MMD -MP $(FUZZ_TR_FLAGS) -c $< -o $@
+
+-include $(FUZZ_COV_TR_OBJS:.o=.d)
+
+$(FUZZ_COV_BUILD)/libreac-transport.a: $(FUZZ_COV_TR_OBJS)
+	$(AR) rcs $@ $(FUZZ_COV_TR_OBJS)
+
+# fuzz_rx compiles reac_rx.c into itself, so its dependencies are read here too.
+$(FUZZ_COV_TR_BINS): $(FUZZ_COV_BUILD)/fuzz_%: fuzz/fuzz_%.c fuzz/fuzz.h \
+                     $(FUZZ_COV_BUILD)/libreac-transport.a $(FUZZ_COV_BUILD)/libreac.a
+	$(FUZZ_CC) $(FUZZ_COV_FLAGS) -fsanitize=fuzzer -MMD -MP -MF $@.d $(FUZZ_TR_FLAGS) $< \
+	    $(FUZZ_COV_BUILD)/libreac-transport.a $(FUZZ_COV_BUILD)/libreac.a -lm -lpthread -o $@
+
+-include $(FUZZ_COV_TR_BINS:=.d)
 
 # The floor's own guards (fuzz/checks.awk, fuzz/coverage.sh) on inputs built to break
 # them; needs no clang. fuzz-cov runs it first.
@@ -764,5 +795,4 @@ clean:
 
 .PHONY: all test test-transport conformance corpus wire-tools clean transport \
         peer-replay peer-attack peer-sabotage peer-replay-selftest \
-        fuzz fuzz-run fuzz-sabotage fuzz-records fuzz-cov fuzz-checks-selftest fuzz-corpus \
-        fuzz-transport fuzz-transport-run
+        fuzz fuzz-run fuzz-sabotage fuzz-records fuzz-cov fuzz-checks-selftest fuzz-corpus

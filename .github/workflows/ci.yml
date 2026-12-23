@@ -115,10 +115,6 @@ jobs:
       # Every parser of wire bytes, fuzzed from its seed corpus; red on any crash.
       - name: Fuzz each harness for 60 s
         run: make fuzz-run FUZZ_TIME=60
-      # The frame readers of libreac-transport: the receive path, the master's ingest and
-      # the tap's survey.
-      - name: Fuzz the transport harnesses for 60 s each
-        run: make fuzz-transport-run FUZZ_TIME=60
       # A harness that cannot find a planted bug finds nothing: each one-line mutant
       # in fuzz/sabotage/ must crash its harness.
       - name: Find every planted mutant
