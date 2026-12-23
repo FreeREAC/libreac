@@ -134,7 +134,9 @@ The header comment of every harness lists them; in short:
   width is silent.
 - **ingest**: the cells of the box a master holds never pass 0x2f, whatever a frame declared; a
   frame from any other source changes neither the state of an established link, nor its box's
-  address, base and width, nor what the box declared, nor the identity page read from it.
+  address, base and width, nor what the box declared, nor the identity page read from it; the
+  head-amp table a master with a box sends from holds the cells set on that box and the ones set
+  for every box, and none that was set on another.
 - **tap**: a frame is seen exactly when it carries the REAC ethertype, and refused as the host's
   own exactly when its source is the MAC the tap was given; the stream it is accepted into is its
   source's; the roster holds at most `REAC_TAP_MAX_STREAMS` streams, one per source, and never

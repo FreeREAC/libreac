@@ -26,7 +26,10 @@
  *     cell, base + width - 1, never passes 0x2f, whatever a frame declared;
  *   - an established link is bound to its box: a frame from any other source changes
  *     neither the state, nor the box's address, base and width, nor what the box
- *     declared, nor the identity page read from it.
+ *     declared, nor the identity page read from it;
+ *   - the head-amp table a master with a box sends from is that box's: the cells set on
+ *     it, the ones set for every box, and no cell that was set on another box. Three are
+ *     set before the first frame: 48 V and a gain on the box, a pad on the other.
  *
  * reac_pacer_rx_ingest reads the monotonic clock to pace its discovery log; nothing
  * these properties look at depends on it.
@@ -41,6 +44,8 @@
 #include <reac/reac.h>
 #include <reac/reac_ctrl.h>
 #include <reac/reac_ctrlblk.h>
+#include <reac/reac_headamp_bank.h>
+#include <reac/reac_macaddr.h>
 #include <reac/reac_master.h>
 #include <reac/transport/reac_pacer.h>
 
@@ -70,6 +75,31 @@ static const uint8_t BLOCKS[4][32] = {
 	{ 0x04, 0x03, 0x00, 0x14, 0x00, 0x02, 0x00, 0xfe, 0x0f, 0xf0, 0x41, 0x0a, 0, 0,
 	  0x12, 0x12, 0x01, 0x00, 0x06, 0x00, 0x01, 0x00, 0x78, 0xf7 },
 };
+
+/* The cells set before the first frame, and the box each is set on, by its place in MACS;
+ * EVERY for all of them. */
+#define EVERY (-1)
+static const struct { int box; uint8_t ch, param, value; } CELLS[] = {
+	{ EVERY, 0x21, REAC_HEADAMP_SENS, 20 },
+	{ 0, 0x20, REAC_HEADAMP_PHANTOM, 1 },
+	{ 0, 0x21, REAC_HEADAMP_SENS, 42 },
+	{ 1, 0x20, REAC_HEADAMP_PAD, 1 },
+};
+#define NCELLS (sizeof CELLS / sizeof CELLS[0])
+
+/* The send table holds the cells of the box at `mac` and no other. */
+static int table_is_of(const struct reac_headamp_tx *t, const uint8_t mac[6])
+{
+	struct reac_headamp_cells want = { 0 };
+	for (size_t i = 0; i < NCELLS; i++) {
+		if (CELLS[i].box != EVERY && memcmp(mac, MACS[CELLS[i].box], 6) != 0)
+			continue;
+		want.set[CELLS[i].ch][CELLS[i].param] = 1;
+		want.value[CELLS[i].ch][CELLS[i].param] = CELLS[i].value;
+	}
+	return memcmp(t->set, want.set, sizeof want.set) == 0 &&
+	       memcmp(t->value, want.value, sizeof want.value) == 0;
+}
 
 /* What an established link holds, as bytes. */
 struct held {
@@ -110,6 +140,12 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 	memcpy(p->src, US, 6);
 	struct reac_console_cfg idle = REAC_CONSOLE_CFG_IDLE;
 	reac_master_init(&p->master, US, &idle, 4000);
+	struct reac_headamp_bank bank = { 0 };
+	for (size_t i = 0; i < NCELLS; i++)
+		reac_headamp_bank_set(&bank,
+		                      CELLS[i].box == EVERY ? 0 : reac_mac48_pack(MACS[CELLS[i].box]),
+		                      CELLS[i].ch, CELLS[i].param, CELLS[i].value);
+	reac_pacer_headamp_start(p, &bank);
 
 	static const uint8_t NONE[6] = { 0 };
 	for (int i = 0; i < OPS_MAX && in.n; i++) {
@@ -180,7 +216,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		 * input: other-declaration
 		 * mutant: src/reac_master.c:824 `ev == REAC_M_RX_BOX_JOIN && m->state == REAC_M_GRANTING` -> `ev == REAC_M_RX_BOX_BYE`
 		 * input: other-goodbye
-		 * mutant: transport/src/reac_pacer.c:603 `from_ours &&` -> ``
+		 * mutant: transport/src/reac_pacer.c:620 `from_ours &&` -> ``
 		 * input: other-identity
 		 */
 		if (bound && !held_same(&before, &after))
@@ -193,6 +229,17 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		 * input: strap-3-16-in
 		 */
 		if (after.width > 0 && (after.base < 0 || after.base + after.width - 1 > CELL_LAST))
+			abort();
+		/* contract: include/reac/reac_headamp_bank.h (a cell belongs to the box it was
+		 * set on; a box with none is sent the ones set for every box).
+		 * mutant: transport/src/reac_pacer.c:717 `headamp_follow_box(p);` -> ``
+		 * input: established
+		 * mutant: transport/src/reac_pacer.c:492 `mac48 == p->headamp_mac` -> `p->headamp_mac`
+		 * input: another-box
+		 * mutant: src/reac_headamp_bank.c:12 `b->box[i].mac48 == mac48` -> `1`
+		 * input: another-box
+		 */
+		if (memcmp(after.box, NONE, 6) != 0 && !table_is_of(&p->headamp, after.box))
 			abort();
 	}
 	free(p);
