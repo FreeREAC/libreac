@@ -2,7 +2,7 @@
 # libreac, the Roland REAC protocol library, and libreac-transport, the sockets and threads that
 # carry it, from one source and one version. Two libraries, four binary packages.
 Name:           libreac
-Version:        1.12.3
+Version:        1.13.0
 # THE SONAME OF BOTH LIBRARIES IS 1 (owner ruling 2026-12-03, spec 2026-12-03-soname-1):
 # libreac.so.1 and libreac-transport.so.1, the real files keeping the full version. rpm generates
 # this package's `provides` and every consumer's runtime `requires` from it, so a consumer built
@@ -184,6 +184,19 @@ LIBREAC_SHARED_DIR="$PWD" make test
 %{_libexecdir}/libreac/tests/fake_box
 
 %changelog
+* Wed Dec 23 2026 Pau Aliagas <linuxnow@gmail.com> - 1.13.0-1
+- 48 V, pad and gain are kept for each stagebox: a box plugged in after another no longer
+  gets the 48 V of the first (#117)
+- A slave answers its master's identity poll on the next slot (#119)
+- The refusal box-present-not-joining is gone: such a box joins by itself (#120)
+- The pacer keeps its cadence when the system clock is set back or steps, and takes the
+  pace of a live rate change (#127)
+- The box role sends the inputs' fresh audio in every frame, its control frames too
+  (#127)
+- New: a daemon can forbid the way past the launch queue, so a port that is kept silent
+  sends nothing (#127)
+- libreac-transport needs reac-pw 1.0.46 or later
+
 * Thu Dec 03 2026 Pau Aliagas <linuxnow@gmail.com> - 1.12.3-1
 - The soname of both libraries is 1 again (libreac.so.1, libreac-transport.so.1), so a
   release no longer breaks the programs built against the one before. No code changes.
