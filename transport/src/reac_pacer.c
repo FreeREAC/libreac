@@ -298,6 +298,12 @@ void reac_pacer_launch_queue_renewed(struct reac_pacer *p, uint32_t hold)
 		atomic_store_explicit(&p->handle->etf_renewed, hold, memory_order_release);
 }
 
+void reac_pacer_launch_queue_bypass(struct reac_pacer *p, int allowed)
+{
+	if (p && p->handle)
+		atomic_store_explicit(&p->handle->etf_no_bypass, !allowed, memory_order_release);
+}
+
 const char *reac_pacer_backend_refusal(const struct reac_pacer *p)
 {
 	return (p && p->handle) ? p->handle->etf_refusal : NULL;

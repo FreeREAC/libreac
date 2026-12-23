@@ -39,6 +39,8 @@ struct reac_handle {
 	 * `etf_renewed` is the hold whose queue the daemon has replaced. */
 	_Atomic uint32_t     etf_stale;
 	_Atomic uint32_t     etf_renewed;
+	/* The daemon forbids the way past the queue (reac_pacer_launch_queue_bypass). */
+	_Atomic int          etf_no_bypass;
 	/* Why ETF is NOT running, when the DEFAULT asked for it and a precondition
 	 * was missing: a static phrase from reac_etf_refusal_name, never allocated.
 	 * NULL while ETF is running and while the operator asked for `thread`. The

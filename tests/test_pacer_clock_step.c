@@ -19,7 +19,8 @@
  * Arms: A control, no step. B set back, nobody renews the queue. C set back, the queue
  * renewed, and a renewal that answers another hold. D set forward. E set back twice.
  * F set back by less than a lead. G a live rate change: the launch grid takes the new
- * pace, with the clock left alone and with the queue on hold. */
+ * pace, with the clock left alone and with the queue on hold. H set back while the daemon
+ * forbids the way past the queue. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -57,6 +58,7 @@ static const char *arm = "?";
 
 /* ---- the machine ----------------------------------------------------------- */
 
+enum { NOT_PAST = 1, PAST };
 enum { RENEW_THIS = 1, RENEW_OTHER };  /* which hold the pacer is told about */
 
 struct action {
@@ -64,6 +66,7 @@ struct action {
 	int64_t  step;                 /* added to the system clock */
 	int      rate_hz;              /* a live rate change is asked for */
 	int      renew;                /* the queue is replaced and the pacer told: RENEW_* */
+	int      bypass;               /* the daemon: NOT_PAST the queue, or PAST again */
 };
 
 static struct {
@@ -86,6 +89,7 @@ static struct {
 	uint16_t top;                  /* the newest counter seen */
 	unsigned old;                  /* frames whose counter is behind the newest one */
 	uint64_t old_at;
+	uint64_t direct_then;          /* `direct` when the daemon last spoke */
 	uint64_t direct, launched, launched_last, direct_last;
 	uint64_t mark;                 /* gaps are judged from here on */
 } M;
@@ -148,6 +152,10 @@ static void act_run(void)
 {
 	const struct action *a = &M.act[M.i_act++];
 	M.tai_off += a->step;
+	if (a->bypass) {
+		reac_pacer_launch_queue_bypass(M.p, a->bypass == PAST);
+		M.direct_then = M.direct;
+	}
 	if (a->rate_hz)
 		reac_pacer_request_rate(M.p, a->rate_hz);
 	if (a->renew) {
@@ -434,6 +442,36 @@ int main(void)
 		    (unsigned long long)M.frames);
 		CHK(M.launched_last > 3900 * MS, "launch times are used again");
 		CHK(M.refused == 0, "%u refused", M.refused);
+	}
+
+	{
+		/* A port that a drop at the device's egress keeps silent: a frame past the queue
+		 * is past the drop as well. Forbidden before the clock is set, allowed later. */
+		static const struct action a[] = {
+			{ .at = 500 * MS, .bypass = NOT_PAST },
+			{ .at = 1 * SEC + 70000, .step = -3 * (int64_t)SEC },
+			{ .at = 2 * SEC + 70000, .bypass = PAST },
+		};
+		run("H back 3 s on a silent port", a, 3, 6 * SEC);
+		CHK(M.direct_then == 0, "%llu frames went past the queue",
+		    (unsigned long long)M.direct_then);
+		CHK(M.direct >= 15990 && M.direct <= 16010, "%llu sent directly in the 2 s after that",
+		    (unsigned long long)M.direct);
+		CHK(M.launched_last > 5900 * MS, "launch times are used again");
+	}
+	{
+		/* Forbidden while the hold is already in force, and the queue renewed after. */
+		static const struct action a[] = {
+			{ .at = 1 * SEC + 70000, .step = -3 * (int64_t)SEC },
+			{ .at = 1 * SEC + 500 * MS, .bypass = NOT_PAST },
+			{ .at = 2 * SEC, .renew = RENEW_THIS },
+		};
+		run("H silenced during the hold", a, 3, 3 * SEC);
+		CHK(M.direct <= M.direct_then + 1, "%llu frames went past the queue after that",
+		    (unsigned long long)(M.direct - M.direct_then));
+		CHK(M.direct_then > 3900 && M.old == 0, "%llu before it, %u old",
+		    (unsigned long long)M.direct_then, M.old);
+		CHK(M.launched_last > 2900 * MS, "launch times are used again");
 	}
 
 	if (fails) {

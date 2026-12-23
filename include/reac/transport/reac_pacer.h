@@ -969,6 +969,16 @@ uint32_t reac_pacer_launch_queue_stale(const struct reac_pacer *p);
  * write; it does not wait for the pacer, which takes it in its next slot. */
 void reac_pacer_launch_queue_renewed(struct reac_pacer *p, uint32_t hold);
 
+/* May the pacer send past the queue while the queue refuses? It may, unless this says 0.
+ *
+ * A FRAME THAT GOES PAST THE QUEUE GOES PAST ALL OF THE DEVICE'S EGRESS, a `clsact` drop
+ * included. So a daemon that keeps a port silent with such a drop says 0 BEFORE it
+ * installs the drop, and 1 after it has taken the drop off. While it is 0 the frames of a
+ * hold are handed to the queue like any other, and the drop or the queue discards them.
+ * WHO: any thread but a signal handler's, from reac_pacer_open to reac_pacer_close. One
+ * atomic write; the pacer takes it in its next slot, so within one frame's time. */
+void reac_pacer_launch_queue_bypass(struct reac_pacer *p, int allowed);
+
 /* ---- THE HARDWARE LAUNCH'S INSTRUMENT OF RECORD (docs/ETF-PACING.md) ---------
  *
  * Under the hardware launch (mqprio + etf offload) the NIC holds each frame until its
