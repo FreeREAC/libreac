@@ -1754,7 +1754,7 @@ static void gen_rx(void)
 #define IOP_FROM(m)    ((m) << 2)       /* 0 the box, 1 and 2 two others, 3 the master */
 #define IOP_BCAST      0x10
 #define IOP_WIDE_40    (4 << 5)         /* the frame is 40 channels wide, else 8 */
-#define EVENT_RING     128              /* include/reac/transport/reac_pacer.h:232 */
+#define EVENT_RING     128              /* include/reac/transport/reac_pacer.h:233 */
 enum { K_DECL_16, K_DECL_40, K_GOODBYE, K_JOIN };
 static const uint8_t INGEST_US[6]  = { 0x02, 0x00, 0x00, 0x00, 0x00, 0x01 };
 static const uint8_t INGEST_BOX[6] = { 0x00, 0x40, 0xab, 0x01, 0x01, 0x01 };
@@ -1838,6 +1838,23 @@ static void gen_ingest(void)
 	known(&s, IOP_FROM(0), K_DECL_16);
 	slots(&s, SLOTS_GRANT);
 	emit("ingest", "goodbye-rejoin", &s);
+	/* the box leaves and another of the same model takes its place */
+	established(&s);
+	known(&s, IOP_FROM(0), K_GOODBYE);
+	slots(&s, SLOTS_HUNT);
+	known(&s, IOP_FROM(1) | IOP_BCAST, K_JOIN);
+	slots(&s, 400);
+	known(&s, IOP_FROM(1), K_DECL_16);
+	slots(&s, SLOTS_GRANT);
+	emit("ingest", "another-box", &s);
+	/* another takes its place at once: its declaration waits for the opening transfer, and
+	 * it says nothing more */
+	established(&s);
+	known(&s, IOP_FROM(0), K_GOODBYE);
+	known(&s, IOP_FROM(1), K_DECL_16);
+	slots(&s, SLOTS_HUNT);
+	slots(&s, SLOTS_GRANT);
+	emit("ingest", "swap-held", &s);
 	/* a join before the scene is whole is held until it is; then another box joins
 	 * while the first is being granted */
 	slots(&s, 100);

@@ -1,4 +1,4 @@
-Breaks the check of fuzz/fuzz_ingest.c:186 (a frame from another source changes nothing of an established link).
+Breaks the check of fuzz/fuzz_ingest.c:226 (a frame from another source changes nothing of an established link).
 Caught by the seed input "other-join" of fuzz_ingest.
 
 diff --git a/src/reac_master.c b/src/reac_master.c

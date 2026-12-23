@@ -11,8 +11,10 @@ void reac_headamp_tx_init(struct reac_headamp_tx *t)
 	memset(t, 0, sizeof *t);
 }
 
-static int param_value_ok(uint8_t param, uint8_t value)
+int reac_headamp_cell_ok(uint8_t ch, uint8_t param, uint8_t value)
 {
+	if (ch >= REAC_HEADAMP_MAX_CH)
+		return 0;
 	switch (param) {
 	case REAC_HEADAMP_PHANTOM:
 	case REAC_HEADAMP_PAD:
@@ -27,7 +29,7 @@ static int param_value_ok(uint8_t param, uint8_t value)
 int reac_headamp_tx_set(struct reac_headamp_tx *t, uint8_t ch, uint8_t param,
                         uint8_t value)
 {
-	if (ch >= REAC_HEADAMP_MAX_CH || !param_value_ok(param, value))
+	if (!reac_headamp_cell_ok(ch, param, value))
 		return -1;
 	t->value[ch][param] = value;
 	t->set[ch][param] = 1;
