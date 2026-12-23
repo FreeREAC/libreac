@@ -140,13 +140,32 @@ void reac_slave_fsm_init(struct reac_slave *s, const struct reac_slave_cfg *cfg)
 		reac_mac_default_src(cfg ? cfg->ifname : NULL, s->src);
 }
 
+/* The states in which a learned desk may ask us something and be answered. */
+static int slave_in_session(const struct reac_slave *s)
+{
+	return s->fsm.have_master &&
+	       (s->fsm.state == FSM_COLDCONNECT || s->fsm.state == FSM_TX_MUTE ||
+	        s->fsm.state == FSM_ESTABLISHED);
+}
+
+/* One FSM step, and what every step owes after it: `established` published for the
+ * other threads, and an identity answer still owed forgotten once the session it was
+ * asked in is over - the desk on the next link never asked for it. */
+static struct reac_slave_decision slave_step(struct reac_slave *s, enum reac_fsm_event ev,
+                                             const struct reac_ctrl_parsed *rx)
+{
+	struct reac_fsm_out o = reac_fsm_step(&s->fsm, ev, rx);
+	atomic_store_explicit(&s->established, s->fsm.state == FSM_ESTABLISHED ? 1 : 0,
+	                      memory_order_relaxed);
+	if (!slave_in_session(s))
+		s->ident_due = 0;
+	return map_action(&o);
+}
+
 struct reac_slave_decision reac_slave_step_rx(struct reac_slave *s,
                                               const struct reac_ctrl_parsed *rx)
 {
-	struct reac_fsm_out o = reac_fsm_step(&s->fsm, FSM_EV_RX, rx);
-	atomic_store_explicit(&s->established, s->fsm.state == FSM_ESTABLISHED ? 1 : 0,
-	                      memory_order_relaxed);
-	return map_action(&o);
+	return slave_step(s, FSM_EV_RX, rx);
 }
 
 struct reac_slave_decision reac_slave_step_rx_frame(struct reac_slave *s,
@@ -163,10 +182,8 @@ struct reac_slave_decision reac_slave_step_rx_frame(struct reac_slave *s,
 	 * pick below answers on this very slot. */
 	uint16_t addr;
 	uint8_t size;
-	if (s && rx && frame && s->fsm.have_master &&
+	if (s && rx && frame && slave_in_session(s) &&
 	    memcmp(rx->src, s->fsm.master_mac, 6) == 0 &&
-	    (s->fsm.state == FSM_COLDCONNECT || s->fsm.state == FSM_TX_MUTE ||
-	     s->fsm.state == FSM_ESTABLISHED) &&
 	    reac_ctrl_identity_request(frame, len, &addr, &size) == 1) {
 		if (addr == REAC_IDENTITY_ADDR_FIRMWARE)
 			s->ident_due |= REAC_SLAVE_IDENT_DUE_FIRMWARE;
@@ -178,19 +195,12 @@ struct reac_slave_decision reac_slave_step_rx_frame(struct reac_slave *s,
 
 struct reac_slave_decision reac_slave_step_tick(struct reac_slave *s)
 {
-	struct reac_fsm_out o = reac_fsm_step(&s->fsm, FSM_EV_TICK, NULL);
-	atomic_store_explicit(&s->established, s->fsm.state == FSM_ESTABLISHED ? 1 : 0,
-	                      memory_order_relaxed);
-	return map_action(&o);
+	return slave_step(s, FSM_EV_TICK, NULL);
 }
 
 struct reac_slave_decision reac_slave_step_phy(struct reac_slave *s, int up)
 {
-	struct reac_fsm_out o = reac_fsm_step(&s->fsm,
-	                                      up ? FSM_EV_PHY_UP : FSM_EV_PHY_DOWN, NULL);
-	atomic_store_explicit(&s->established, s->fsm.state == FSM_ESTABLISHED ? 1 : 0,
-	                      memory_order_relaxed);
-	return map_action(&o);
+	return slave_step(s, up ? FSM_EV_PHY_UP : FSM_EV_PHY_DOWN, NULL);
 }
 
 /* ------------------------------------------------------------------------- *

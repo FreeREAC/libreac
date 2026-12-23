@@ -73,6 +73,17 @@ static enum reac_box_block block_for(int addr)
 	return addr == 0x0000 ? REAC_BOX_BLOCK_CC0016 : REAC_BOX_BLOCK_CC001A;
 }
 
+/* The link comes up, the desk is learned from its heartbeat, the presence flood runs out. */
+static void courting_again(struct reac_slave *s)
+{
+	reac_slave_step_phy(s, 1);
+	struct reac_ctrl_parsed p;
+	reac_ctrl_parse(M5000_COURTS_OUR_SLAVE[0].f, 50, &p);
+	reac_slave_step_rx_frame(s, &p, M5000_COURTS_OUR_SLAVE[0].f, 50);
+	for (int i = 0; i < 20000 && s->fsm.state != FSM_COLDCONNECT; i++)
+		reac_slave_step_tick(s);
+}
+
 /* A slave at 96 k, S-1608 width, past its presence flood with the desk learned and
  * `extra` join-grid ticks into the cold-connect, so the grid's phase varies. */
 static void courting_slave(struct reac_slave *s, int extra)
@@ -83,12 +94,7 @@ static void courting_slave(struct reac_slave *s, int extra)
 	cfg.sample_rate = RATE;
 	cfg.src_mac = BOX;
 	reac_slave_fsm_init(s, &cfg);
-	reac_slave_step_phy(s, 1);
-	struct reac_ctrl_parsed p;
-	reac_ctrl_parse(M5000_COURTS_OUR_SLAVE[0].f, 50, &p);   /* the desk's heartbeat */
-	reac_slave_step_rx_frame(s, &p, M5000_COURTS_OUR_SLAVE[0].f, 50);
-	for (int i = 0; i < 20000 && s->fsm.state != FSM_COLDCONNECT; i++)
-		reac_slave_step_tick(s);
+	courting_again(s);
 	for (int i = 0; i < extra; i++) {
 		struct reac_slave_decision d = reac_slave_step_tick(s);
 		reac_slave_pick_slot(s, &d);
@@ -261,12 +267,42 @@ static void only_our_master_and_only_what_we_hold(void)
 	CHK(wrong == 0);
 }
 
+/* What is owed is owed to the desk that asked. The link drops between the poll and the
+ * slot that would answer it: the desk on the next link never asked, so it gets nothing. */
+static void a_dropped_link_owes_nothing(void)
+{
+	static const int addrs[2] = { 0x0000, 0x0600 };
+	for (int k = 0; k < 2; k++) {
+		struct reac_slave s;
+		courting_slave(&s, 0);
+		int polled = 0;
+		for (int i = 1; i < N(M5000_COURTS_OUR_SLAVE) && !polled; i++) {
+			const uint8_t *f = M5000_COURTS_OUR_SLAVE[i].f;
+			struct reac_ctrl_parsed p;
+			if (rq1_addr(f) != addrs[k])
+				continue;
+			reac_ctrl_parse(f, 50, &p);
+			reac_slave_step_rx_frame(&s, &p, f, 50);   /* owed, and no slot follows */
+			polled = 1;
+		}
+		CHK(polled);
+		CHK(s.ident_due != 0);
+		reac_slave_step_phy(&s, 0);
+		courting_again(&s);
+		CHK(s.fsm.state == FSM_COLDCONNECT);
+		struct reac_slave_decision d = reac_slave_step_tick(&s);
+		struct reac_slave_slot sl = reac_slave_pick_slot(&s, &d);
+		CHK(!(sl.kind == REAC_SLAVE_SLOT_BLOCK && sl.block == block_for(addrs[k])));
+	}
+}
+
 int main(void)
 {
 	real_box_sets_the_bound();
 	our_answer_is_the_box_record();
 	every_grid_phase_answers_in_time();
 	only_our_master_and_only_what_we_hold();
+	a_dropped_link_owes_nothing();
 	if (fails) {
 		fprintf(stderr, "test_slave_identity_reply: %d FAILED\n", fails);
 		return 1;
