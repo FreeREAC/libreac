@@ -1,3 +1,4 @@
-# Packages released later in this same pass (reac-pw 1.0.45 is built against this libreac's soname 1, so the gate
-# excuses their old soname dependency); one pass only: remove this file in the release after reac-pw 1.0.45 is served.
+# Packages released later in this same pass: libreac-transport 1.13.0 refuses the reac-pw before 1.0.46, so reac-pw
+# 1.0.45 and reac-stageboxes, which needs a reac-pw, do not install beside it until reac-pw 1.0.46 is served. One pass
+# only: remove this file in the release after that.
 reac-pw reac-stageboxes
