@@ -1554,7 +1554,10 @@ long reac_pacer_clock_tick(struct reac_pacer *p, uint64_t now_ns)
 			continue;
 		uint64_t stamp = atomic_load_explicit(&p->clock_stamp_ns[s],
 		                                      memory_order_acquire);
-		if (stamp && now_ns - stamp < REAC_CLOCK_STALE_NS)
+		/* `now_ns` was read before the stamp, so a publisher that ran in between is
+		 * newer than it. That is fresh, not the age an unsigned difference makes of it. */
+		uint64_t apart = stamp > now_ns ? stamp - now_ns : now_ns - stamp;
+		if (stamp && apart < REAC_CLOCK_STALE_NS)
 			avail |= 1u << s;
 		/* Hand the publisher's inferred grade to the discipline (#77) before it
 		 * selects, so a structurally disqualified reference is skipped in the same
