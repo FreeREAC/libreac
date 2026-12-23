@@ -195,6 +195,8 @@ LIBREAC_SHARED_DIR="$PWD" make test
   (#127)
 - New: a daemon can forbid the way past the launch queue, so a port that is kept silent
   sends nothing (#127)
+- A desk that enrols a stagebox is still read as the desk, so its wire is never taken for
+  a free one (#129)
 - libreac-transport needs reac-pw 1.0.46 or later
 
 * Thu Dec 03 2026 Pau Aliagas <linuxnow@gmail.com> - 1.12.3-1

@@ -11,6 +11,8 @@ libreac (1.13.0) unstable; urgency=medium
     frames too (#127).
   * New: a daemon can forbid the way past the launch queue, so a port that
     is kept silent sends nothing (#127).
+  * A desk that enrols a stagebox is still read as the desk, so its wire is
+    never taken for a free one (#129).
   * libreac-transport needs reac-pw 1.0.46 or later.
 
  -- Pau Aliagas <linuxnow@gmail.com>  Wed, 23 Dec 2026 19:15:00 +0100
