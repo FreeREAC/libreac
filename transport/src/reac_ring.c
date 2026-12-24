@@ -74,6 +74,13 @@ int reac_ring_init(struct reac_ring *r, uint32_t channels, uint32_t capacity_fra
 	atomic_store_explicit(&r->tail, 0, memory_order_relaxed);
 	atomic_store_explicit(&r->underruns, 0, memory_order_relaxed);
 	atomic_store_explicit(&r->overruns, 0, memory_order_relaxed);
+	/* The caller's struct may hold anything: a side left busy would refuse every write or read. */
+	atomic_store_explicit(&r->refused, 0, memory_order_relaxed);
+	atomic_store_explicit(&r->spsc_violations, 0, memory_order_relaxed);
+	atomic_store_explicit(&r->writer_busy, 0, memory_order_relaxed);
+	atomic_store_explicit(&r->reader_busy, 0, memory_order_relaxed);
+	atomic_store_explicit(&r->writer_tid, 0, memory_order_relaxed);
+	atomic_store_explicit(&r->reader_tid, 0, memory_order_relaxed);
 	return 0;
 }
 
