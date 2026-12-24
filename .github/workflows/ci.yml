@@ -22,6 +22,8 @@ jobs:
       # For the Python binding's own tests: the grammar is the second reader of every frame the library builds.
       - name: Generate the grammar's Python parser
         run: |
+          set -eux
+          command -v java || { sudo apt-get update -q && sudo apt-get install -y -q default-jre-headless; }
           sudo python3 -m pip install -q --break-system-packages kaitaistruct==0.11
           tools/ci-grammar-parser.sh ../reac-protocol
       - name: Build + unit tests, with the facts drift gate
