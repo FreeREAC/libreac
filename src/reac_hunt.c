@@ -240,9 +240,9 @@ static enum reac_hunt_verdict decide(const struct reac_hunt *h, uint64_t now_ns)
 	/* A foreign master is unambiguous evidence, and on a wire nobody pinned it is
 	 * OBEYED — a desk and a stagebox strapped to master alike (operator, 2026-09-09:
 	 * "if the box wants to be master, unless we have forced the master mode, we can
-	 * enslave the segment to the box's master clock"). A clock is a clock whichever end
-	 * of the pairing sends it; the width it announces is what the segment is then sized
-	 * from, and that width rides the verdict in `arb.rival_channels`.
+	 * enslave the segment to the box's master clock"). The master sets the pace of this
+	 * WIRE, never of the audio graph (a sound card drives that). The width it announces
+	 * sizes the segment, and it rides the verdict in `arb.rival_channels`.
 	 *
 	 * An UNREADABLE rival is the exception and stays refused: no legal `52 + n*36`
 	 * geometry has been heard from it, so there is nothing to size a segment from and

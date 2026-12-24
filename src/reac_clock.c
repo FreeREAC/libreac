@@ -20,7 +20,7 @@ _Static_assert(REAC_CLOCK_Q_COUNT == REAC_CLOCK_Q_DESIGNATED + 1,
 static const enum reac_clock_source master_hier[] = {
 	REAC_CLOCK_SRC_PHC,     /* independent of both the host and the segment  */
 	REAC_CLOCK_SRC_GRAPH,   /* hardware-driven graph only (see the header)   */
-	REAC_CLOCK_SRC_BOX,     /* real only when the box is itself clock master */
+	REAC_CLOCK_SRC_BOX,     /* our own pace handed back: a measuring help    */
 };
 
 /* Descriptive, not prescriptive: reac_slave is arrival-driven and runs no pacer,
