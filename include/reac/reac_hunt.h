@@ -31,8 +31,9 @@
  * the first; the clock axis is untouched by any of it.
  *
  * WHY IT JOINS RATHER THAN FIGHTS, AND WHERE THE ONE REMAINING REFUSAL IS. REAC keeps ONE
- * master per segment, and we are never the second one. A clock is a clock whichever end of
- * the pairing sends it, so ANY wire with a box mastering it is JOINED — unpinned, pinned
+ * master per segment, and we are never the second one. Whichever end is the master sets the
+ * pace of that wire (and never the clock of the audio graph, which a sound card drives), so
+ * ANY wire with a box mastering it is JOINED — unpinned, pinned
  * `slave`, and since 2026-09-16 pinned `master` too (operator: "we set the daemons to
  * enroll any box, master or slave"). Both spellings before it were measured wrong on the
  * rig: an S-0808 on M refused on an unpinned wire vanished from the console (2026-09-09),

@@ -1458,8 +1458,8 @@ int reac_pacer_rate_drain(struct reac_pacer *p)
 
 /* ---- clock discipline (#75) --------------------------------------------- *
  * The pacer has always free-run on CLOCK_MONOTONIC. That is correct only when
- * nothing else on the rig is the clock master; the moment a word-clock-locked
- * converter, a PHC, or a stagebox fed from a house clock is the reference, our
+ * nothing else on the rig is the clock master; the moment a sound card or a PHC
+ * is the reference (never a stagebox: it follows our pace), our
  * cadence and the true clock walk apart — small per second, inexorable over a
  * set, and heard as periodic resampling artefacts or a link that behaves for
  * twenty minutes and then does not.

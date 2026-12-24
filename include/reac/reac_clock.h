@@ -17,12 +17,12 @@
  *
  * The rate is a fourth, independent thing: a number chosen at the master (on a
  * Roland desk, the REAC menu; `--rate` is our equivalent). It picks the nominal
- * frame period and nothing else. Rate is NOT clock: the clock can be the mixer's
- * internal oscillator, a stagebox on the segment, or an external word-clock source
- * (Roland desks carry the connector; that is how a REAC rig joins a house clock
- * shared with other digital gear). There is EXACTLY ONE clock master on a network
- * — two devices both claiming it is the classic cause of clicks, dropouts, and
- * links that come and go.
+ * frame period and nothing else. Rate is NOT clock: the clock of a wire is the pace
+ * its desk sends at, which comes from the desk's own oscillator or from its external
+ * word-clock input (that is how a REAC rig joins a house clock shared with other
+ * digital gear). A stagebox follows that pace and never sets the rig's clock. There is
+ * EXACTLY ONE clock master on a network — two devices both claiming it is the classic
+ * cause of clicks, dropouts, and links that come and go.
  *
  * BEING THE REAC MASTER DOES NOT MAKE US THE CLOCK MASTER. Driving the handshake
  * says nothing about which oscillator the rig is disciplined to.
@@ -42,11 +42,9 @@
  *                  unchanged, what changed is who is admitted to it).
  *       3. BOX     the peer box's own counter slope, which reac_rx already
  *                  measures. Ranked LAST of the references for a reason: a box
- *                  that recovers its word clock from OUR cadence hands our own
- *                  pace back, so the measurement degenerates to ~0 error and the
- *                  loop is a harmless no-op. It is a GENUINE reference only in the
- *                  case the issue names — a stagebox on the segment that is itself
- *                  the clock master (fed from a house word clock).
+ *                  recovers its word clock from OUR cadence and hands our own pace
+ *                  back, so the measurement degenerates to ~0 error and the loop is
+ *                  a harmless no-op. It helps to measure; it never sets the clock.
  *       4. FREERUN the host monotonic clock. Not a lock. We say so.
  *
  *   SLAVE (the master generates the pace; it is an INPUT):
