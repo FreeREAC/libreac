@@ -90,6 +90,8 @@ __pycache__/
 test_box_facts
 # every tests/test_reac_<name>.c builds a program of its name
 /test_reac_*
+/courtship_probe
+/tap_probe
 .git-push-failures.log
 
 # fuzzing: crashing inputs and logs from make fuzz-run
