@@ -88,6 +88,8 @@ test_hunt_one_frame
 __pycache__/
 *.py[co]
 test_box_facts
+# every tests/test_reac_<name>.c builds a program of its name
+/test_reac_*
 .git-push-failures.log
 
 # fuzzing: crashing inputs and logs from make fuzz-run
