@@ -21,6 +21,9 @@ BuildRequires:  gcc
 BuildRequires:  make
 BuildRequires:  python3
 BuildRequires:  python3
+# reac_downstream_build and reac_decode take the size of the caller's buffer: a reac-pw built before
+# that would hand this library its arguments in the old order, and the soname says nothing.
+Conflicts:      reac-pw < 1.0.47
 
 %description
 libreac speaks Roland REAC, the protocol between Roland digital consoles and their

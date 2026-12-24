@@ -19,7 +19,9 @@
 #          debian/control `libreac<sover> (= ${binary:Version})`): the soname no longer tells two
 #          releases apart (FreeREAC/libreac#89);
 #   ARM 6  libreac-transport refuses the reac-pw built before struct reac_pacer grew, which it would
-#          write past the end of: the spec's Conflicts and debian/control's Breaks name one version.
+#          write past the end of: the spec's Conflicts and debian/control's Breaks name one version;
+#   ARM 7  libreac refuses the reac-pw built before reac_downstream_build and reac_decode took the
+#          size of the caller's buffer, in the same two places.
 # What the linker wrote is read by tests/conformance-soname.sh.
 # It walks files, not `git ls-files`, so it also runs from the source tarball (%check). It carries a
 # planted good/bad pair, so it cannot pass (or fail) vacuously.
@@ -54,6 +56,9 @@ check() {
 	tr_con=$(sed -n '/^%package -n libreac-transport$/,/^%description/{s/^Conflicts: *reac-pw < \([0-9.]*\)$/\1/p}' "$spec")
 	tr_brk=$(sed -n '/^Package: libreac-transport[0-9]/,/^$/{s/^Breaks:.*[ ,]reac-pw (<< \([0-9.]*\)).*/\1/p}' "$t/debian/control")
 
+	lib_con=$(sed -n '1,/^%description$/{s/^Conflicts: *reac-pw < \([0-9.]*\)$/\1/p}' "$spec")
+	lib_brk=$(sed -n '/^Package: libreac[0-9]/,/^$/{s/^Breaks:.*[ ,]reac-pw (<< \([0-9.]*\)).*/\1/p}' "$t/debian/control")
+
 	[ "$spec_ver" = "$ver" ] || { echo "  ARM 1: the spec says Version $spec_ver, reac.h says $ver"; bad=1; }
 	[ "$deb_ver" = "$ver" ] || { echo "  ARM 1: debian/changelog says $deb_ver, reac.h says $ver"; bad=1; }
 	[ "$sover" = 1 ] || { echo "  ARM 2: reac.h defines LIBREAC_SOVERSION '${sover:-nothing}', the ruling is 1"; bad=1; }
@@ -78,6 +83,8 @@ check() {
 		{ echo "  ARM 5: debian/control's libreac-transport$sover does not depend on libreac$sover (= \${binary:Version})"; bad=1; }
 	[ -n "$tr_con" ] && [ "$tr_con" = "$tr_brk" ] ||
 		{ echo "  ARM 6: the spec's libreac-transport conflicts with reac-pw < '${tr_con:-nothing}', debian/control's breaks reac-pw (<< '${tr_brk:-nothing}')"; bad=1; }
+	[ -n "$lib_con" ] && [ "$lib_con" = "$lib_brk" ] ||
+		{ echo "  ARM 7: the spec's libreac conflicts with reac-pw < '${lib_con:-nothing}', debian/control's breaks reac-pw (<< '${lib_brk:-nothing}')"; bad=1; }
 	return $bad
 }
 
@@ -128,7 +135,7 @@ out=$(check "$P/bad")
 if [ $? -eq 0 ]; then
 	echo "NOT A RESULT: the planted drifted tree was accepted"; exit 2
 fi
-for arm in 1 2 3 4 5 6; do
+for arm in 1 2 3 4 5 6 7; do
 	echo "$out" | grep -q "ARM $arm" || { echo "NOT A RESULT: the planted tree did not trip ARM $arm"; exit 2; }
 done
 
