@@ -5,6 +5,7 @@
 #define _GNU_SOURCE
 #endif
 #include <reac/transport/reac_slave.h>
+#include <reac/transport/reac_pacer.h>   /* the ring guard's bounds */
 #include "reac_handle_priv.h"
 #include <reac/transport/reac_rt.h>
 #include <reac/reac_ctrl.h>
@@ -17,6 +18,7 @@
 #include <reac/reac_packet_socket.h> /* the one door every AF_PACKET socket goes through */
 
 #include <stdlib.h>
+#include <reac/reac_identity.h>
 #include <string.h>
 #include <stdio.h>
 #include <math.h>          /* powf — used off the RT path (RX handler) only */
@@ -92,11 +94,14 @@ void reac_slave_fsm_init(struct reac_slave *s, const struct reac_slave_cfg *cfg)
 	 * slot offset the console addresses head-amp by: a 16-input S-1608 sits at 0x20,
 	 * every other width (S-0808/S-4000S) at 0x00 (m200-headamp-re/DECODE.md). */
 	/* THE HEAD-AMP BASE IS THE BOX'S OWN CHASSIS STRAP, and a declared row states it
-	 * (reac_ports.h: the per-width table it replaced agreed with the wire only because
-	 * width and strap are collinear across the three chassis we own). With no row the
-	 * legacy width rule stands, unchanged, for the callers that have no row. */
-	s->ch_base = s->model ? (int)s->model->headamp_strap * 0x10
-	                      : ((s->box_channels == 16) ? 0x20 : 0x00);
+	 * (reac_ports.h). A slave with no row of its own takes the strap of the captured row
+	 * whose width it has, and 0 when no captured row has it. */
+	if (s->model) {
+		s->ch_base = (int)s->model->headamp_strap * 0x10;
+	} else {
+		const struct reac_box_model *r = reac_box_catalogue_by_width(s->box_channels);
+		s->ch_base = r->in_ch == s->box_channels ? (int)r->headamp_strap * 0x10 : 0;
+	}
 	s->box_master = cfg && cfg->box_master;
 	s->bm_frame_box = cfg && cfg->box_master_frame_box;
 	s->bm_burst_chanmap = cfg && cfg->box_master_burst_chanmap;
@@ -136,30 +141,67 @@ void reac_slave_fsm_init(struct reac_slave *s, const struct reac_slave_cfg *cfg)
 		reac_mac_default_src(cfg ? cfg->ifname : NULL, s->src);
 }
 
+/* The states in which a learned desk may ask us something and be answered. */
+static int slave_in_session(const struct reac_slave *s)
+{
+	return s->fsm.have_master &&
+	       (s->fsm.state == FSM_COLDCONNECT || s->fsm.state == FSM_TX_MUTE ||
+	        s->fsm.state == FSM_ESTABLISHED);
+}
+
+/* One FSM step, and what every step owes after it: `established` published for the
+ * other threads, and an identity answer still owed forgotten once the session it was
+ * asked in is over - the desk on the next link never asked for it. */
+static struct reac_slave_decision slave_step(struct reac_slave *s, enum reac_fsm_event ev,
+                                             const struct reac_ctrl_parsed *rx)
+{
+	struct reac_fsm_out o = reac_fsm_step(&s->fsm, ev, rx);
+	atomic_store_explicit(&s->established, s->fsm.state == FSM_ESTABLISHED ? 1 : 0,
+	                      memory_order_relaxed);
+	if (!slave_in_session(s))
+		s->ident_due = 0;
+	return map_action(&o);
+}
+
 struct reac_slave_decision reac_slave_step_rx(struct reac_slave *s,
                                               const struct reac_ctrl_parsed *rx)
 {
-	struct reac_fsm_out o = reac_fsm_step(&s->fsm, FSM_EV_RX, rx);
-	atomic_store_explicit(&s->established, s->fsm.state == FSM_ESTABLISHED ? 1 : 0,
-	                      memory_order_relaxed);
-	return map_action(&o);
+	return slave_step(s, FSM_EV_RX, rx);
+}
+
+struct reac_slave_decision reac_slave_step_rx_frame(struct reac_slave *s,
+                                                    const struct reac_ctrl_parsed *rx,
+                                                    const uint8_t *frame, size_t len)
+{
+	/* THE IDENTITY POLL IS ANSWERED NOW, NOT ON THE GRID (W5 on OHRCA). The desk's
+	 * grant sweep asks the identity page (RQ1 0x0000 and 0x0600 among six) and a
+	 * real S-1608 answers inside it - 750 us and 1500 us after the polls
+	 * (m5000-s1608 real-s1608-coldboot, 2026-07-11). Left to the ~100 ms join grid,
+	 * the answer missed the sweep, the M-5000 stopped it 48 ms later and re-hunted
+	 * (tests/test_slave_identity_reply.c). Only our learned master's poll, only once
+	 * we are past the flood, and only the two records every box row holds; the
+	 * pick below answers on this very slot. */
+	uint16_t addr;
+	uint8_t size;
+	if (s && rx && frame && slave_in_session(s) &&
+	    memcmp(rx->src, s->fsm.master_mac, 6) == 0 &&
+	    reac_ctrl_identity_request(frame, len, &addr, &size) == 1) {
+		if (addr == REAC_IDENTITY_ADDR_FIRMWARE)
+			s->ident_due |= REAC_SLAVE_IDENT_DUE_FIRMWARE;
+		else if (addr == REAC_IDENTITY_ADDR_REAC_VERSION)
+			s->ident_due |= REAC_SLAVE_IDENT_DUE_REAC_VERSION;
+	}
+	return reac_slave_step_rx(s, rx);
 }
 
 struct reac_slave_decision reac_slave_step_tick(struct reac_slave *s)
 {
-	struct reac_fsm_out o = reac_fsm_step(&s->fsm, FSM_EV_TICK, NULL);
-	atomic_store_explicit(&s->established, s->fsm.state == FSM_ESTABLISHED ? 1 : 0,
-	                      memory_order_relaxed);
-	return map_action(&o);
+	return slave_step(s, FSM_EV_TICK, NULL);
 }
 
 struct reac_slave_decision reac_slave_step_phy(struct reac_slave *s, int up)
 {
-	struct reac_fsm_out o = reac_fsm_step(&s->fsm,
-	                                      up ? FSM_EV_PHY_UP : FSM_EV_PHY_DOWN, NULL);
-	atomic_store_explicit(&s->established, s->fsm.state == FSM_ESTABLISHED ? 1 : 0,
-	                      memory_order_relaxed);
-	return map_action(&o);
+	return slave_step(s, up ? FSM_EV_PHY_UP : FSM_EV_PHY_DOWN, NULL);
 }
 
 /* ------------------------------------------------------------------------- *
@@ -259,8 +301,8 @@ static size_t slave_build_block(struct reac_slave *s, uint8_t *frame,
 		                          counter, planar, ns);
 	switch (b) {
 	case REAC_BOX_BLOCK_CONFIG:
-		return reac_ctrl_build_config_announce(frame, s->fsm.master_mac, s->src,
-		                                       counter, s->box_channels);
+		return reac_ctrl_build_as(frame, reac_box_catalogue_by_width(s->box_channels),
+		                          b, s->fsm.master_mac, s->src, counter, NULL, 0);
 	case REAC_BOX_BLOCK_CC0014:
 		return reac_ctrl_build_coldconnect(frame, s->fsm.master_mac, s->src,
 		                                   counter, s->box_channels, planar, ns);
@@ -484,12 +526,133 @@ static int bm_stamp(uint8_t *frame, const uint8_t *ctl, size_t ctl_len,
 	return 1;
 }
 
+/* See reac_slave.h. The escalation a real S-1608 sends towards a desk, one record
+ * per join grid slot — 0014 -> 0013 -> 0016 -> 001a (byte-matched to m5000-s1608
+ * establish, 2026-07-11), then the config announce the master enrols the box from,
+ * the box heartbeat a box sends during cold-connect, and the two halves of the
+ * identity NAME record (the 0x84 family; a row named by its selector emits neither,
+ * and the slot falls back to audio). */
+static const enum reac_box_block COLDCONNECT_ESCALATION[8] = {
+	REAC_BOX_BLOCK_CC0014, REAC_BOX_BLOCK_CC0013, REAC_BOX_BLOCK_CC0016,
+	REAC_BOX_BLOCK_CC001A, REAC_BOX_BLOCK_CONFIG, REAC_BOX_BLOCK_CC0014 /* unused: HB */,
+	REAC_BOX_BLOCK_IDENT_FIRST, REAC_BOX_BLOCK_IDENT_LAST,
+};
+
+struct reac_slave_slot reac_slave_pick_slot(struct reac_slave *s,
+                                            const struct reac_slave_decision *d)
+{
+	struct reac_slave_slot sl = { REAC_SLAVE_SLOT_NONE, REAC_BOX_BLOCK_CONFIG };
+	if (!s || !d || s->box_master)
+		return sl;              /* the box-master choreography is its own path */
+	/* An identity poll owed takes the next unicast slot, ahead of the grid and of
+	 * audio - firmware first, as the desk asked. It does not advance the grid. */
+	if (s->ident_due && (d->emit == REAC_SLAVE_EMIT_COLDCONNECT ||
+	                     d->emit == REAC_SLAVE_EMIT_UPSTREAM_AUDIO)) {
+		sl.kind = REAC_SLAVE_SLOT_BLOCK;
+		if (s->ident_due & REAC_SLAVE_IDENT_DUE_FIRMWARE) {
+			s->ident_due &= ~REAC_SLAVE_IDENT_DUE_FIRMWARE;
+			sl.block = REAC_BOX_BLOCK_CC0016;
+		} else {
+			s->ident_due &= ~REAC_SLAVE_IDENT_DUE_REAC_VERSION;
+			sl.block = REAC_BOX_BLOCK_CC001A;
+		}
+		return sl;
+	}
+	if (d->emit == REAC_SLAVE_EMIT_UPSTREAM_AUDIO) {
+		sl.kind = d->with_heartbeat ? REAC_SLAVE_SLOT_BOX_HB : REAC_SLAVE_SLOT_AUDIO;
+		return sl;
+	}
+	if (d->emit != REAC_SLAVE_EMIT_COLDCONNECT)
+		return sl;
+	if (!d->with_join) {
+		sl.kind = REAC_SLAVE_SLOT_AUDIO;
+		return sl;
+	}
+	int phase = s->coldconnect_phase % 8;
+	s->coldconnect_phase++;
+	if (phase == 5) {
+		/* the box also heartbeats DURING cold-connect, before any grant */
+		sl.kind = REAC_SLAVE_SLOT_BOX_HB;
+		return sl;
+	}
+	sl.kind = REAC_SLAVE_SLOT_BLOCK;
+	sl.block = COLDCONNECT_ESCALATION[phase];
+	return sl;
+}
+
+/* Build the frame a picked slot names into `frame`; returns its length, 0 for
+ * NONE. THE INPUTS' AUDIO IS IN EVERY FRAME, and a control frame is that frame
+ * with its control block laid over it: a control frame takes the slot of an audio
+ * frame, so the samples of that slot have no other frame to go in. A real box does
+ * the same - in the captures its heartbeat, its config announce and its NAME
+ * halves carry the running signal. A control block the row does not emit (the NAME
+ * halves on a row named by its selector) leaves the audio frame, so a slot is never
+ * empty. */
+static size_t slave_emit_slot(struct reac_slave *s, const struct reac_slave_slot *sl,
+                              uint8_t *frame, uint16_t counter, float *const *planar)
+{
+	uint8_t ctl[2048];
+	size_t cl = 0;
+	switch (sl->kind) {
+	case REAC_SLAVE_SLOT_NONE:
+		return 0;
+	case REAC_SLAVE_SLOT_BOX_HB:
+		cl = reac_ctrl_build_box_hb(ctl, s->fsm.master_mac, s->src, counter,
+		                            s->box_channels);
+		break;
+	case REAC_SLAVE_SLOT_BLOCK:
+		cl = slave_build_block(s, ctl, sl->block, counter, NULL, 0);
+		break;
+	case REAC_SLAVE_SLOT_AUDIO:
+		break;
+	}
+	size_t len = reac_ctrl_build_upstream_filler(frame, s->fsm.master_mac, s->src, counter,
+	                                             s->box_channels, planar,
+	                                             REAC_SAMPLES_PER_PKT);
+	if (len && cl)   /* the type word and the 32-byte block, checksums included */
+		memcpy(frame + 16, ctl + 16, 2 + REAC_CTRL_BLOCK_LEN);
+	return len;
+}
+
+/* WHAT WAITS IN THE INPUT RING STAYS SHORT. The producer writes all the time; this thread
+ * takes 12 samples for a frame it sends, and nothing while the link is down, while it is
+ * muted after a grant and while it stays off the wire. Left alone the ring is full by the
+ * time the first frame goes out, and stays full: every input is late by the length of the
+ * ring, and the producer, which may only drop what is new, drops some in every cycle.
+ *
+ * While nothing is sent, all but the newest two bursts go: the depth the producer's own
+ * level loop holds, so the first late burst is no gap. While frames are sent the pacer's
+ * guard applies, with its bounds: it acts only when nothing holds the ring. The consumer
+ * moves the tail, so this belongs here and not to the producer. */
+static void keep_inputs_fresh(struct reac_slave *s, int sending)
+{
+	if (!s->tx_ring)
+		return;
+	uint32_t burst = atomic_load_explicit(&s->graph_quantum, memory_order_relaxed);
+	uint32_t high = reac_pacer_guard_high(burst / REAC_SAMPLES_PER_PKT) * REAC_SAMPLES_PER_PKT;
+	uint32_t target = high / 2;
+	if (!sending) {
+		if (burst && 2 * burst < target)
+			target = 2 * burst;
+		high = target;
+	}
+	uint32_t depth = reac_ring_readable(s->tx_ring);
+	uint32_t drop = reac_frame_ring_trim_count(depth, high, target);
+	if (!drop)
+		return;
+	reac_ring_trim(s->tx_ring, depth - drop);
+	if (sending)
+		atomic_fetch_add_explicit(&s->tx_trimmed, drop, memory_order_relaxed);
+}
+
 /* Emit one frame for the decision `d` on the wire. `bcast` = the broadcast dst
  * (presence-flood), else the learned master MAC (unicast linked traffic). */
 static void emit_decision(struct reac_slave *s, const struct reac_slave_decision *d,
                           struct sockaddr_ll *bcast_sll, struct sockaddr_ll *uni_sll)
 {
 	static const uint8_t BCAST[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+
+	keep_inputs_fresh(s, d->emit != REAC_SLAVE_EMIT_NONE);
 
 	uint8_t frame[2048];
 	size_t len = 0;
@@ -750,9 +913,10 @@ static void emit_decision(struct reac_slave *s, const struct reac_slave_decision
 				s->bm_burst--;
 			} else if (d->with_join) {
 				if (s->bm_seq == 0)
-					len = reac_ctrl_build_config_announce(frame,
-					          s->fsm.master_mac, s->src, counter,
-					          s->box_channels);
+					len = reac_ctrl_build_as(frame,
+					          reac_box_catalogue_by_width(s->box_channels),
+					          REAC_BOX_BLOCK_CONFIG, s->fsm.master_mac,
+					          s->src, counter, NULL, 0);
 				else if (s->bm_seq == 2)
 					s->bm_burst = 3;   /* fires on this frame and the next two */
 				if (s->bm_burst == 3) {
@@ -768,75 +932,12 @@ static void emit_decision(struct reac_slave *s, const struct reac_slave_decision
 				len = reac_ctrl_build_upstream_filler(frame, s->fsm.master_mac,
 				          s->src, counter, s->box_channels, planar,
 				          REAC_SAMPLES_PER_PKT);
-		} else if (d->with_join) {
-			/* Escalate through the FULL cold-connect sequence a real S-1608 sends —
-			 * 0014 -> 0013 -> 0016 -> 001a (byte-matched to m5000-s1608 establish,
-			 * 2026-07-11). The 0016/001a carry the fuller box inventory the master
-			 * needs to register the box; emitting only 0014/0013 left the desk blind
-			 * (live M-5000 test, 2026-07-11). One variant per join grid slot. */
-			switch (s->coldconnect_phase % 8) {
-			case 1:
-				len = slave_build_block(s, frame, REAC_BOX_BLOCK_CC0013, counter,
-				          planar, REAC_SAMPLES_PER_PKT);
-				break;
-			case 2:
-				len = slave_build_block(s, frame, REAC_BOX_BLOCK_CC0016, counter,
-				          planar, REAC_SAMPLES_PER_PKT);
-				break;
-			case 3:
-				len = slave_build_block(s, frame, REAC_BOX_BLOCK_CC001A, counter,
-				          planar, REAC_SAMPLES_PER_PKT);
-				break;
-			case 4:
-				/* ANNOUNCE OUR SETUP — the master enrolls the box from this frame;
-				 * without it the desk never registers us (live M-5000 test). */
-				len = slave_build_block(s, frame, REAC_BOX_BLOCK_CONFIG, counter,
-				          NULL, 0);
-				break;
-			case 5:
-				/* the box also heartbeats DURING cold-connect, before any grant */
-				len = reac_ctrl_build_box_hb(frame, s->fsm.master_mac, s->src, counter,
-				          s->box_channels);
-				break;
-			case 6:
-				/* ANNOUNCE OUR EXACT MODEL — the FIRST half of the identity record:
-				 * the DT1 preamble, TAG 0x0500 and the ASCII model name. Required for
-				 * the 0x84 family (S-0808 etc.) so the desk shows the real model, not
-				 * the generic family name (live M-200, 2026-07-11). Returns 0 for the
-				 * 0x82 family (named by selector) -> emit a plain upstream filler
-				 * instead. Case 7 carries the other half and MUST follow it. */
-				len = slave_build_block(s, frame, REAC_BOX_BLOCK_IDENT_FIRST,
-				          counter, NULL, 0);
-				if (len == 0)
-					len = reac_ctrl_build_upstream_filler(frame, s->fsm.master_mac,
-					          s->src, counter, s->box_channels, planar,
-					          REAC_SAMPLES_PER_PKT);
-				break;
-			case 7:
-				/* THE OTHER HALF OF THE SAME MESSAGE. The identity record is one
-				 * Roland SysEx that arrives as two link-4 fragments, and its inner
-				 * checksum closes only ACROSS BOTH: this one carries that closing
-				 * byte and the f7 that ends it. Sending case 6 without this puts a
-				 * record on the wire nothing can verify, which is why one flag in
-				 * the model row gates both and both return 0 for the same models.
-				 * It rides the very next grid slot, so the pair stays in order. */
-				len = slave_build_block(s, frame, REAC_BOX_BLOCK_IDENT_LAST,
-				          counter, NULL, 0);
-				if (len == 0)
-					len = reac_ctrl_build_upstream_filler(frame, s->fsm.master_mac,
-					          s->src, counter, s->box_channels, planar,
-					          REAC_SAMPLES_PER_PKT);
-				break;
-			default:
-				len = slave_build_block(s, frame, REAC_BOX_BLOCK_CC0014, counter,
-				          planar, REAC_SAMPLES_PER_PKT);
-				break;
-			}
-			s->coldconnect_phase++;
 		} else {
-			len = reac_ctrl_build_upstream_filler(frame, s->fsm.master_mac, s->src, counter,
-			                                      s->box_channels, planar,
-			                                      REAC_SAMPLES_PER_PKT);
+			/* WHICH frame this unicast slot carries is decided by the pure
+			 * reac_slave_pick_slot (reac_slave.h): the cold-connect escalation on
+			 * the join grid, else audio. Building it is all that is left here. */
+			struct reac_slave_slot sl = reac_slave_pick_slot(s, d);
+			len = slave_emit_slot(s, &sl, frame, counter, planar);
 		}
 		break;
 
@@ -846,12 +947,10 @@ static void emit_decision(struct reac_slave *s, const struct reac_slave_decision
 		 * the audio frame on the slot the FSM flags it (a box's sparse heartbeat
 		 * occupies an audio slot, never an extra frame). */
 		stage_inputs(s, buf, planar);
-		if (d->with_heartbeat)
-			len = reac_ctrl_build_box_hb(frame, s->fsm.master_mac, s->src, counter, s->box_channels);
-		else
-			len = reac_ctrl_build_upstream_filler(frame, s->fsm.master_mac, s->src, counter,
-			                                      s->box_channels, planar,
-			                                      REAC_SAMPLES_PER_PKT);
+		{
+			struct reac_slave_slot sl = reac_slave_pick_slot(s, d);
+			len = slave_emit_slot(s, &sl, frame, counter, planar);
+		}
 		break;
 
 	case REAC_SLAVE_EMIT_HEARTBEAT:
@@ -1024,7 +1123,7 @@ static void *slave_loop(void *arg)
 
 		atomic_fetch_add_explicit(&s->rx_master_frames, 1, memory_order_relaxed);
 
-		struct reac_slave_decision d = reac_slave_step_rx(s, &p);
+		struct reac_slave_decision d = reac_slave_step_rx_frame(s, &p, rxbuf, (size_t)n);
 		memcpy(uni_sll.sll_addr, s->fsm.master_mac, 6);  /* learned this step */
 
 		/* Publish the learned master to the main loop's segment answer, as one

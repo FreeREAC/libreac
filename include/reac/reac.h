@@ -227,7 +227,7 @@ int reac_detect_rate_fd(int fd, int window_ms);
  * should have caught it was inert as a result: reac-pw's `>= 0.6.0` floor
  * accepted both libraries, rpm saw the same NEVRA and made `rpm -U` a no-op,
  * and the installed /usr/bin/reac-pw loaded the new libreac.so.0 and died on
- * `undefined symbol`. A removed symbol needs BOTH numbers below to move.
+ * `undefined symbol`. The soname is now the version, so it cannot fail to move.
  *
  * 0.9.0: a SECOND LIBRARY, libreac-transport, lands beside this one
  * (2026-09-11-reac-transport-library) -- reac-pw's
@@ -280,6 +280,43 @@ int reac_detect_rate_fd(int fd, int window_ms);
  * 24312, every field after rx_identity shifted by 8) and libreac-transport.so.3
  * becomes .so.4. Same rule, one library along.
  *
+ * 1.13.0: THE HEAD-AMP VALUES BELONG TO A BOX, NOT TO A WIRE CHANNEL (#117). A pacer keeps one
+ *        table for each box it has had (reac_headamp_bank.h), and a box nobody set anything on
+ *        is sent the defaults, 48 V off. So reac_pacer_headamp_set and reac_headamp_pack take
+ *        the box's MAC, the packed command is 64 bits, and reac_pacer_cfg.headamps is a bank.
+ *        A slave answers its master's identity poll on the next slot (#119: struct reac_slave
+ *        gains ident_due; reac_ctrl_identity_request, reac_slave_step_rx_frame and
+ *        reac_slave_pick_slot are new). reac_segment_refusal never says
+ *        box-present-not-joining (#120).
+ *        The pacer keeps its cadence when the system clock is set back (#127):
+ *        reac_pacer_launch_queue_stale, _renewed and _bypass and the event
+ *        REAC_PEV_LAUNCH_QUEUE are new. The box role sends fresh audio in every frame: struct
+ *        reac_slave gains graph_quantum, which whoever fills tx_ring writes, and tx_trimmed.
+ *        struct reac_pacer and struct reac_slave grew and their caller allocates them: a
+ *        program is rebuilt, and the libreac-transport packages refuse a reac-pw below 1.0.46.
+ *
+ * 1.12.3: THE SONAME IS 1 AGAIN, FOR BOTH LIBRARIES (owner ruling 2026-12-03, #109):
+ *        libreac.so.1 and libreac-transport.so.1, LIBREAC_SOVERSION below. No code changes.
+ *
+ * 1.12.0: THE COMPATIBILITY MECHANISMS ARE GONE, AND THE SONAME IS THE VERSION. Removed
+ *        with the owner's ruling: the ABI promise (LIBREAC_ABI, tests/abi-layout.inc with its
+ *        test and generator, and the version ranges that served it; the soname is now
+ *        libreac.so.<version> and libreac-transport.so.<version>, so every release has its own
+ *        and the package dependency ties a program to the libreac it was built against), the
+ *        append-only enum rule, reac_decode_plain_le (the pre-0.5.0 audio decoder),
+ *        reac_ctrl_build_config_announce (a box named by its channel count: reac_ctrl_build_as
+ *        with a catalogue row is the one door), the REAC_ROLE_STATE_APPLIED and
+ *        REAC_ROLE_STATE_REESTABLISH_PENDING aliases (REAC_CFG_ROLE_STATE_APPLIED / _PENDING),
+ *        the console_field member name (now pace_code, in struct reac_console_cfg and struct
+ *        reac_mixer_profile), the byte-swapped pcap reader (struct pcap_source loses `swapped`;
+ *        a big-endian capture is refused by pcap_source_open) and the fallback for kernels
+ *        older than 4.20. Symbols and members move, so a program is rebuilt.
+ *        Also in 1.12.0 (FreeREAC/libreac#64, #65): reac_etf_qdisc_install_offload /
+ *        reac_etf_qdisc_offloaded install and read back the hardware-launch form (mqprio +
+ *        etf offload), all or nothing, and the ETF socket carries REAC_ETF_QDISC_PRIO;
+ *        reac_pacer_launch_stamps_arm / reac_pacer_launch_stamps sample the NIC's TX hardware
+ *        stamps against each frame's launch time; reac_ifscan admits only a physical NIC or a
+ *        VLAN on one (reac_ifscan_is_physical; reac_ifscan_set_allow_virtual opts one in).
  * 1.11.0: AN ABI BREAK (LIBREAC_ABI 6 -> 7, libreac.so.7), AND THE BOUND BOX DECIDES.
  *        struct pcap_source gains skipped_oversized (sizeof 24 -> 32): pcap_source_next
  *        counts the records larger than the buffer it skips, and the capture tools print
@@ -336,7 +373,7 @@ int reac_detect_rate_fd(int fd, int window_ms);
  *        consumer pinned to the old header (a mirror of it in another language) must move with it.
  *        Behaviour: reac_detect_rate_fd measures one stream; a new clock reference is
  *        LOCKING until measured; reac_ctrl_identity_reply requires both checksums;
- *        reac_decode_plain_le refuses an oversize geometry; reac_boxreg refuses an
+ *        the plain-LE decode refuses an oversize geometry; reac_boxreg refuses an
  *        overflowing base and the zero MAC. A BOX'S WIDTH IS EVEN PER DIRECTION, 2..40
  *        (operator ruling 2026-09-25): REAC_BOX_MIN/MAX_CHANNELS (read from
  *        reac-protocol's box_width facts, via the new generated
@@ -411,20 +448,18 @@ int reac_detect_rate_fd(int fd, int window_ms);
  * break. `reac_master_tunables_set`, `reac_pacer_tunables_set` and
  * `reac_transport_tunables_set` are ADDED symbols only; LIBREAC_ABI stays 4. */
 #define LIBREAC_VERSION_MAJOR 1
-#define LIBREAC_VERSION_MINOR 11
+#define LIBREAC_VERSION_MINOR 13
 #define LIBREAC_VERSION_PATCH 0
 
-/* THE SONAME'S MAJOR, and the second thing 0.7.0 had to move. The version
- * digits alone only stop a BUILD against the wrong headers; the soname is what
- * stops a RUN against the wrong shared object. While both libraries called
- * themselves libreac.so.0 the dynamic linker was happy to hand an old binary
- * the new library, and the error surfaced as a missing symbol at exec time
- * instead of a refused install. Bumping this makes the two co-installable and
- * the mismatch impossible: a binary linked against .so.1 will not load .so.0.
- *
- * The RPM spec (%%global abi) and the OpenWrt recipe (ABI_VERSION) read this
- * number; tests/conformance-packaging.sh refuses a spec or debian/ copy that disagrees. */
-#define LIBREAC_ABI 7
+/* THE SONAME OF BOTH LIBRARIES IS 1 (owner ruling 2026-12-03, spec 2026-12-03-soname-1):
+ * libreac.so.1 and libreac-transport.so.1, the real files keeping the full version. 1.12.0 made the
+ * soname the release version, so every release broke every installed consumer (reac-pw 1.0.44 needed
+ * libreac.so.7 and could not update); it does not move with a release. A consumer floors the release
+ * it needs (libreac >= <version>). This is the one definition: debian/rules reads it, and the RPM
+ * spec, debian/control, the OpenWrt recipe and the Python binding carry copies that
+ * tests/conformance-packaging.sh and tests/conformance-python-soname.sh hold to it;
+ * tests/conformance-soname.sh reads the SONAME of the built objects with readelf. */
+#define LIBREAC_SOVERSION 1
 
 #define LIBREAC__STR(x)  #x
 #define LIBREAC__XSTR(x) LIBREAC__STR(x)

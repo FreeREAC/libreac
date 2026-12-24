@@ -107,27 +107,35 @@ struct reac_headamp_setting {
 	uint8_t value;
 };
 
-/* Pack/unpack a (ch, param, value) head-amp command into ONE 32-bit word.
+/* Pack/unpack a head-amp command, (box, ch, param, value), into ONE 64-bit word.
  *
  * This is the atomicity primitive for the LIVE control path: a
  * controller's per-channel phantom/pad/sens change travels from the PipeWire
  * main-loop thread (the prop handler) to the RT pacer thread through a lock-free
- * SPSC queue of these words. Because the whole triple lives in a single 32-bit
- * cell, one atomic store/load carries it indivisibly — the RT reader can never
- * observe a ch from one command spliced onto the value of another (a torn
- * triple). ch (0..REAC_HEADAMP_MAX_CH-1), param (0..2) and value (0..0x37) each
- * fit a byte, so the three pack losslessly into the low 24 bits. */
-static inline uint32_t reac_headamp_pack(uint8_t ch, uint8_t param, uint8_t value)
+ * SPSC queue of these words. Because the whole command lives in a single cell,
+ * one atomic store/load carries it indivisibly — the RT reader can never observe
+ * a ch from one command spliced onto the value of another.
+ *
+ * THE BOX IS PART OF IT. Between the controller's write and the slot that applies
+ * it another box can have taken the segment, and the write is still for the box it
+ * was made for. Its MAC (reac_mac48_pack) is 48 bits; ch (0..0x2f), param (0..2)
+ * and value (0..0x37) take 6, 2 and 6 below them.
+ *
+ * Before: reac_headamp_cell_ok(ch, param, value): a cell no table holds does not
+ *         fit its bits. */
+static inline uint64_t reac_headamp_pack(uint64_t mac48, uint8_t ch, uint8_t param,
+                                         uint8_t value)
 {
-	return (uint32_t)ch << 16 | (uint32_t)param << 8 | (uint32_t)value;
+	return mac48 << 14 | (uint64_t)ch << 8 | (uint64_t)param << 6 | value;
 }
 
-static inline void reac_headamp_unpack(uint32_t w, uint8_t *ch, uint8_t *param,
-                                       uint8_t *value)
+static inline void reac_headamp_unpack(uint64_t w, uint64_t *mac48, uint8_t *ch,
+                                       uint8_t *param, uint8_t *value)
 {
-	*ch    = (uint8_t)((w >> 16) & 0xFF);
-	*param = (uint8_t)((w >> 8) & 0xFF);
-	*value = (uint8_t)(w & 0xFF);
+	*mac48 = w >> 14;
+	*ch    = (uint8_t)((w >> 8) & 0x3F);
+	*param = (uint8_t)((w >> 6) & 0x03);
+	*value = (uint8_t)(w & 0x3F);
 }
 
 struct reac_headamp_tx {
@@ -165,12 +173,15 @@ struct reac_headamp_tx {
 /* Initialize an empty (inactive) table. */
 void reac_headamp_tx_init(struct reac_headamp_tx *t);
 
+/* 1 when a send table can hold this cell: ch below REAC_HEADAMP_MAX_CH, 0 or 1 for
+ * phantom and pad, 0..REAC_HEADAMP_SENS_MAX for SENS. 0 for anything else. */
+int reac_headamp_cell_ok(uint8_t ch, uint8_t param, uint8_t value);
+
 /* Set one cell's absolute value and arm the sender. `ch` is the WIRE channel
  * (model_base + box_input-1, 0..REAC_HEADAMP_MAX_CH-1); `param` is a
  * reac_headamp_param. Marks the cell dirty so the change is emitted on the next
- * eligible slot (the edge). Returns 0, or -1 on a bad ch/param/value: a legal
- * value is 0 or 1 for phantom and pad, 0..REAC_HEADAMP_SENS_MAX for SENS, and no
- * value is legal for any other param. */
+ * eligible slot (the edge). Returns 0, or -1 on a cell reac_headamp_cell_ok
+ * refuses. */
 int reac_headamp_tx_set(struct reac_headamp_tx *t, uint8_t ch, uint8_t param,
                         uint8_t value);
 

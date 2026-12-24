@@ -36,22 +36,25 @@ static void pacer_hw_take(struct msghdr *m, void *ctx);   /* the drain hands it 
 #include <netpacket/packet.h>
 #include <net/ethernet.h>
 #include <arpa/inet.h>     /* htons */
+#include "reac_rx_ppm.h"   /* the one ppm -> int-milli saturation (also update_ppm's) */
+#include "reac_pow2.h"     /* the power-of-two ceiling, shared with the audio ring */
 
 /* ---- lock-free SPSC frame ring (whole encoded frames) -------------------- */
-
-static uint32_t next_pow2(uint32_t v)
-{
-	if (v < 2)
-		return 2;
-	v--;
-	v |= v >> 1; v |= v >> 2; v |= v >> 4; v |= v >> 8; v |= v >> 16;
-	return v + 1;
-}
 
 int reac_frame_ring_init(struct reac_frame_ring *r, uint32_t slots, uint32_t slot_sz)
 {
 	memset(r, 0, sizeof *r);
-	uint32_t n = next_pow2(slots);
+	uint32_t n = reac_next_pow2(slots);
+	/* Refuse what the ring cannot hold, before anything is allocated. next_pow2
+	 * wraps to 0 when the power-of-two ceiling exceeds UINT32_MAX: a 0-slot
+	 * calloc (non-NULL under glibc) with mask 0xFFFFFFFF, and the first push
+	 * writes far outside it (reac_ring_init guards the same case). The slot must
+	 * hold one frame, its length rides a u16, and the byte count must fit size_t
+	 * (the SIZE_MAX test can only fire on 32-bit targets: with slot_sz <= UINT16_MAX
+	 * and n <= 2^31 the product is below 2^47). */
+	if (slots == 0 || n == 0 || slot_sz < REAC_FRAME_BYTES || slot_sz > UINT16_MAX ||
+	    (size_t)n > SIZE_MAX / slot_sz)
+		return -1;
 	r->buf = calloc((size_t)n * slot_sz, 1);
 	r->len = calloc(n, sizeof *r->len);
 	if (!r->buf || !r->len) {
@@ -283,6 +286,24 @@ unsigned reac_pacer_lead_us_resolve(const char *segment, const char *home,
 	return (unsigned)n;
 }
 
+uint32_t reac_pacer_launch_queue_stale(const struct reac_pacer *p)
+{
+	return p && p->handle ? atomic_load_explicit(&p->handle->etf_stale, memory_order_acquire) : 0;
+}
+
+void reac_pacer_launch_queue_renewed(struct reac_pacer *p, uint32_t hold)
+{
+	/* Release: the queue was replaced before this is seen. */
+	if (p && p->handle && hold)
+		atomic_store_explicit(&p->handle->etf_renewed, hold, memory_order_release);
+}
+
+void reac_pacer_launch_queue_bypass(struct reac_pacer *p, int allowed)
+{
+	if (p && p->handle)
+		atomic_store_explicit(&p->handle->etf_no_bypass, !allowed, memory_order_release);
+}
+
 const char *reac_pacer_backend_refusal(const struct reac_pacer *p)
 {
 	return (p && p->handle) ? p->handle->etf_refusal : NULL;
@@ -466,6 +487,32 @@ static inline void identity_write_end(struct reac_pacer *p, unsigned s)
 {
 	atomic_thread_fence(memory_order_release);
 	atomic_store_explicit(&p->identity_seq, s + 2, memory_order_relaxed);  /* even */
+}
+
+/* THE SEND TABLE FOLLOWS THE BOX. The master has just latched a box: when it is not the one
+ * the table was loaded for, the table becomes that box's, and the grant sweep is built again
+ * from it. Called after BOTH steps that latch a box, on the pacer thread: the frame that
+ * brings a join (reac_pacer_rx_ingest) and the slot that takes a join the master had held
+ * (reac_pacer_master_step). So no grant goes out between the latch and this: neither the
+ * sweep nor the scene of a box ever carries a value set on another. A master with no box
+ * keeps the last box's table, which is that box's own when it comes back. */
+static void headamp_follow_box(struct reac_pacer *p)
+{
+	const uint64_t mac48 = reac_mac48_pack(p->master.box_mac);
+
+	if (!mac48 || mac48 == p->headamp_mac)
+		return;
+	p->headamp_mac = mac48;
+	reac_headamp_bank_load(&p->headamp_bank, mac48, &p->headamp);
+	reac_master_set_headamp_src(&p->master, &p->headamp);
+}
+
+enum reac_master_emit reac_pacer_master_step(struct reac_pacer *p, uint16_t *counter,
+                                             int *tmpl_idx)
+{
+	const enum reac_master_emit emit = reac_master_next(&p->master, counter, tmpl_idx);
+	headamp_follow_box(p);
+	return emit;
 }
 
 static void sync_published_box(struct reac_pacer *p)
@@ -686,6 +733,7 @@ void reac_pacer_rx_ingest(struct reac_pacer *p, const uint8_t *frame, size_t len
 	enum reac_master_state from = p->master.state;
 	int changed = reac_master_rx(&p->master, ev, parsed.src,
 	                             ev == REAC_M_RX_BOX_JOIN ? frame + 18 : NULL);
+	headamp_follow_box(p);
 	sync_published_box(p);   /* a BYE / MAC-change drop forgets the box here */
 
 	/* presence GAINED edge (LOST decays in the per-slot path) */
@@ -955,6 +1003,22 @@ int reac_pacer_log_drain(struct reac_pacer *p, FILE *out)
 			        ppm, steered, p->period_ns);
 			break;
 		}
+		case REAC_PEV_LAUNCH_QUEUE: {
+			uint64_t by = 0;
+			for (int i = 7; i >= 0; i--)
+				by = by << 8 | e.blk[i];
+			if (e.a)
+				fprintf(out, "reac-pacer: [%.6f] the system clock was set back by "
+				        "%.3f s: the etf queue refuses every launch time until the "
+				        "clock has caught up or the queue is renewed, so this "
+				        "master times its own frames until then\n", ts,
+				        (double)by / 1e9);
+			else
+				fprintf(out, "reac-pacer: [%.6f] launch times are used again: %s\n",
+				        ts, e.b ? "the etf queue was renewed"
+				                : "the system clock has caught up");
+			break;
+		}
 		case REAC_PEV_SIGHTING: {
 			/* MAIN THREAD: fold the sighting into the discovery table the sink node
 			 * publishes from. `owned` is decided HERE, against the master's current
@@ -1180,15 +1244,17 @@ int reac_pacer_health_poll(struct reac_pacer *p, uint64_t now_ns,
  * emit (reac_headamp_tx_next clears dirty flags + walks the re-assert sweep), so
  * it must stay single-writer on that thread — a second writer from the loop
  * thread would race the sweep cursor and the dirty bitmap. Instead the loop
- * thread PACKS its change into one 32-bit word and pushes it through this SPSC
- * ring; the RT thread drains + applies it via reac_headamp_tx_set (still the sole
- * writer of the table). One atomic word per command means the RT reader can never
- * observe a torn (ch,param,value). Same lock-free idiom as the event ring, roles
+ * thread PACKS its change into one 64-bit word and pushes it through this SPSC
+ * ring; the RT thread drains + applies it (still the sole writer of the tables).
+ * One atomic word per command means the RT reader can never observe a torn
+ * (box,ch,param,value). Same lock-free idiom as the event ring, roles
  * reversed (loop = producer, pacer = consumer). */
 
-int reac_pacer_headamp_set(struct reac_pacer *p, uint8_t ch, uint8_t param,
-                           uint8_t value)
+int reac_pacer_headamp_set(struct reac_pacer *p, uint64_t mac48, uint8_t ch,
+                           uint8_t param, uint8_t value)
 {
+	if (!mac48 || !reac_headamp_cell_ok(ch, param, value))
+		return -1;
 	uint32_t h = atomic_load_explicit(&p->ha_cmd_head, memory_order_relaxed);
 	uint32_t t = atomic_load_explicit(&p->ha_cmd_tail, memory_order_acquire);
 	if (h - t >= REAC_HEADAMP_CMD_RING) {
@@ -1199,7 +1265,7 @@ int reac_pacer_headamp_set(struct reac_pacer *p, uint8_t ch, uint8_t param,
 		return 0;
 	}
 	atomic_store_explicit(&p->ha_cmd[h % REAC_HEADAMP_CMD_RING],
-	                      reac_headamp_pack(ch, param, value),
+	                      reac_headamp_pack(mac48, ch, param, value),
 	                      memory_order_relaxed);
 	/* Release: publish the cell store before the consumer can observe the new
 	 * head index (pairs with the acquire load in the drain below). */
@@ -1215,22 +1281,35 @@ int reac_pacer_headamp_drain(struct reac_pacer *p)
 		uint32_t h = atomic_load_explicit(&p->ha_cmd_head, memory_order_acquire);
 		if (t == h)
 			break;
-		uint32_t w = atomic_load_explicit(&p->ha_cmd[t % REAC_HEADAMP_CMD_RING],
+		uint64_t w = atomic_load_explicit(&p->ha_cmd[t % REAC_HEADAMP_CMD_RING],
 		                                  memory_order_relaxed);
 		atomic_store_explicit(&p->ha_cmd_tail, ++t, memory_order_release);
+		uint64_t mac48;
 		uint8_t ch, param, value;
-		reac_headamp_unpack(w, &ch, &param, &value);
-		/* reac_headamp_tx_set validates (ch/param/value) and silently rejects a
-		 * bad triple, arms the table, and marks the cell dirty so the change goes
-		 * out as an edge on the next eligible FILLER slot, then re-asserts. Pure
-		 * array writes — no alloc, no syscall — RT-safe. */
-		reac_headamp_tx_set(&p->headamp, ch, param, value);
+		reac_headamp_unpack(w, &mac48, &ch, &param, &value);
+		/* TO THE BOX IT WAS MADE FOR. Its values change whether it is here or not;
+		 * the send table changes only when it is the table of that box.
+		 * reac_headamp_tx_set arms the table and marks the cell dirty so the change
+		 * goes out as an edge on the next eligible FILLER slot, then re-asserts.
+		 * Pure array writes — no alloc, no syscall — RT-safe. */
+		reac_headamp_bank_set(&p->headamp_bank, mac48, ch, param, value);
+		if (mac48 == p->headamp_mac)
+			reac_headamp_tx_set(&p->headamp, ch, param, value);
 		applied++;
 	}
 	if (applied)
 		atomic_fetch_add_explicit(&p->ha_cmd_applied, (uint64_t)applied,
 		                          memory_order_relaxed);
 	return applied;
+}
+
+void reac_pacer_headamp_start(struct reac_pacer *p, const struct reac_headamp_bank *from)
+{
+	static const struct reac_headamp_bank none;
+	p->headamp_bank = from ? *from : none;
+	p->headamp_mac = 0;
+	reac_headamp_tx_init(&p->headamp);
+	reac_headamp_bank_load(&p->headamp_bank, 0, &p->headamp);
 }
 
 /* ---- live rate re-establish (2026-08-26-reac-runtime-config) --------- */
@@ -1300,7 +1379,7 @@ int reac_pacer_apply_rate(struct reac_pacer *p, int hz)
 	/* cfea[19] = the PACE CODE (reac_pace_code above): derived from the pace so a rate
 	 * change re-stamps it and the box re-paces. Tool+rig verified at 48/96 k; 44.1 k
 	 * measured 2026-09-11. */
-	saved_cfg.console_field = reac_pace_code(fps);
+	saved_cfg.pace_code = reac_pace_code(fps);
 	const struct reac_console_cfg *ccfg = saved_cfg.out_channels ? &saved_cfg : NULL;
 	/* Captured BEFORE reac_master_init overwrites p->master: note_transition and
 	 * sync_published_box normally read the OLD state straight off p->master, but
@@ -1433,7 +1512,7 @@ void reac_pacer_clock_publish_graph(struct reac_pacer *p, const char *name, int 
 		return;
 	enum reac_clock_quality q = reac_clock_grade_name(name, clock_ref);
 	reac_pacer_clock_publish(p, REAC_CLOCK_SRC_GRAPH, 1,
-	                         (int)(reac_clock_ppm_from_rate_diff(rate_diff) * 1000.0),
+	                         reac_rx_ppm_to_milli(reac_clock_ppm_from_rate_diff(rate_diff)),
 	                         name, q, nsec);
 }
 
@@ -1481,7 +1560,10 @@ long reac_pacer_clock_tick(struct reac_pacer *p, uint64_t now_ns)
 			continue;
 		uint64_t stamp = atomic_load_explicit(&p->clock_stamp_ns[s],
 		                                      memory_order_acquire);
-		if (stamp && now_ns - stamp < REAC_CLOCK_STALE_NS)
+		/* `now_ns` was read before the stamp, so a publisher that ran in between is
+		 * newer than it. That is fresh, not the age an unsigned difference makes of it. */
+		uint64_t apart = stamp > now_ns ? stamp - now_ns : now_ns - stamp;
+		if (stamp && apart < REAC_CLOCK_STALE_NS)
 			avail |= 1u << s;
 		/* Hand the publisher's inferred grade to the discipline (#77) before it
 		 * selects, so a structurally disqualified reference is skipped in the same
@@ -1564,6 +1646,18 @@ enum reac_pace_source reac_pacer_pace_source(const struct reac_pacer *p)
 
 /* ---- the RT pacer thread ------------------------------------------------ */
 
+/* Leave the etf queue, or go back to it, and say so: `hold` is the number of the hold
+ * that begins, 0 when one ends. Two of these per set of the system clock, never one per
+ * slot. A socket that refuses the option stays as it was, and the refused sends count. */
+static void pacer_launch_queue(struct reac_pacer *p, uint32_t hold, int renewed, uint64_t by_ns)
+{
+	uint8_t blk[32] = { 0 };
+	for (int i = 0; i < 8; i++)
+		blk[i] = (uint8_t)(by_ns >> (8 * i));
+	atomic_store_explicit(&p->handle->etf_stale, hold, memory_order_release);
+	pev_push(p, REAC_PEV_LAUNCH_QUEUE, hold != 0, (uint8_t)renewed, NULL, blk);
+}
+
 static void *pacer_loop(void *arg)
 {
 	struct reac_pacer *p = arg;
@@ -1604,10 +1698,19 @@ static void *pacer_loop(void *arg)
 	 *           launch time the kernel will release it at. Being late here costs
 	 *           lead, not cadence, until the lead is exhausted.
 	 *
+	 * THE SLEEP IS ON CLOCK_MONOTONIC FOR BOTH. CLOCK_TAI follows every set of the
+	 * system time, so an absolute sleep on it lasts for as long as the clock was set
+	 * back, and the wire is silent for all of it.
+	 *
 	 * Everything between the two is identical, which is the point: one pacer. */
 	struct reac_handle *h = p->handle;
-	const int etf = h && h->etf_on;
-	const clockid_t slotclk = etf ? CLOCK_TAI : CLOCK_MONOTONIC;
+	int etf = h && h->etf_on;      /* this slot's frame carries a launch time */
+	/* A HOLD: the clock was set back and the etf queue refuses every launch time. Not 0
+	 * while it lasts, and then the CLOCK_TAI hand-down at which the launch grid stopped. */
+	uint64_t etf_held = 0;
+	int etf_past = 0;                    /* the socket's PACKET_QDISC_BYPASS */
+	uint32_t etf_hold = 0;         /* how many holds there have been */
+	uint64_t etf_fill = 0;         /* slots that may still go out early, to fill a lead */
 	uint64_t deadline;
 	if (etf) {
 		/* Base the grid a full lead plus a slot into the future, so the very first
@@ -1630,12 +1733,56 @@ static void *pacer_loop(void *arg)
 	memset(sll.sll_addr, 0xFF, 6);  /* broadcast dst */
 
 	while (atomic_load_explicit(&p->running, memory_order_acquire)) {
-		struct timespec d = { deadline / 1000000000ull, deadline % 1000000000ull };
+		uint64_t wake = deadline;
+		if (etf_held) {
+			uint64_t tai = reac_etf_tai_ns();
+			int renewed = atomic_load_explicit(&h->etf_renewed, memory_order_acquire)
+			              == etf_hold;
+			if (renewed || tai >= etf_held) {
+				/* THE GRID GOES ON WHERE IT STOPPED when the clock has just come
+				 * round to it: the frames of the lead that were queued then are
+				 * leaving now, and the next launch time follows theirs. On an empty
+				 * queue it starts one slot from now instead, and the lead is filled
+				 * at once, so the wire does not wait for it. */
+				if (renewed || tai - etf_held > (uint64_t)p->period_ns) {
+					reac_etf_grid_rebase(&h->etf_grid,
+					                     tai + REAC_ETF_QDISC_DELTA_NS);
+					etf_fill = h->etf_lead_ns / (uint64_t)p->period_ns + 1;
+				}
+				deadline = h->etf_grid.launch_ns - h->etf_lead_ns;
+				etf_held = 0;
+				etf = 1;
+				pacer_launch_queue(p, 0, renewed, 0);
+			}
+		}
+		if (etf) {
+			/* A hand-down is never more than one slot away, unless the clock went
+			 * back. By less than a lead it is waited for: the frames that are queued
+			 * wait as well, none is lost and none overtakes another. By more, this
+			 * thread times the frames until launch times are valid again. */
+			uint64_t tai = reac_etf_tai_ns();
+			uint64_t ahead = deadline > tai ? deadline - tai : 0;
+			wake = mono_ns() + ahead;
+			if (ahead > h->etf_lead_ns + (uint64_t)p->period_ns) {
+				etf_held = deadline;
+				etf = 0;
+				pacer_launch_queue(p, ++etf_hold, 0, ahead);
+				wake = deadline = mono_ns();
+			}
+		}
+		/* Past the queue while it refuses, and only while the daemon allows it: a frame
+		 * that skips the queue skips the drop that keeps a port silent. */
+		int past = etf_held && !atomic_load_explicit(&h->etf_no_bypass, memory_order_acquire);
+		if (past != etf_past) {
+			(void)reac_etf_bypass(reac_handle_fd(p->handle), past);
+			etf_past = past;
+		}
+		struct timespec d = { wake / 1000000000ull, wake % 1000000000ull };
 		/* Re-arm the SAME absolute deadline if interrupted (belt-and-braces: all
 		 * signals are blocked on this thread). An EINTR return means the slot sleep
 		 * was cut short — sleeping again to the same absolute target keeps cadence;
 		 * just emitting would put a frame ahead of the beat. */
-		while (clock_nanosleep(slotclk, TIMER_ABSTIME, &d, NULL) == EINTR)
+		while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &d, NULL) == EINTR)
 			;
 
 		/* Bounded non-blocking RX drain: apply the box's frames to the FSM BEFORE
@@ -1694,14 +1841,18 @@ static void *pacer_loop(void *arg)
 		 * reac_pacer_apply_rate: this re-runs the FSM's own init at the new
 		 * fps, which is the internal re-establish the spec calls for — no
 		 * process restart, no new socket, the box simply re-enrolls. */
-		reac_pacer_rate_drain(p);
+		if (reac_pacer_rate_drain(p) && h && h->etf_on)
+			/* The launch grid counts in the new pace from this slot's launch time on.
+			 * With following on the discipline hands it each period, and without it
+			 * the grid would go on at the pace it was started with. */
+			reac_etf_grid_init(&h->etf_grid, p->fps, h->etf_grid.launch_ns);
 
 		/* Advance the master FSM by one frame; stamp the counter + control block.
 		 * This turns a plain audio FILLER into the right cdea/cfea control frame
 		 * (probe / grant / chanmap / announce) when the sequence calls for it. */
 		uint16_t counter;
 		int tmpl_idx;
-		enum reac_master_emit emit = reac_master_next(&p->master, &counter, &tmpl_idx);
+		enum reac_master_emit emit = reac_pacer_master_step(p, &counter, &tmpl_idx);
 		frame[REAC_HDR_COUNTER_OFF]     = (uint8_t)(counter & 0xFF);
 		frame[REAC_HDR_COUNTER_OFF + 1] = (uint8_t)((counter >> 8) & 0xFF);
 		reac_master_stamp(&p->master, frame, emit, tmpl_idx);
@@ -1845,7 +1996,11 @@ static void *pacer_loop(void *arg)
 			deadline += (uint64_t)slot_ns;
 		}
 		uint64_t now = etf ? reac_etf_tai_ns() : mono_ns();
-		if (now > deadline) {
+		if (now <= deadline) {
+			etf_fill = 0;
+		} else if (etf_fill) {
+			etf_fill--;        /* filling a lead from empty: early, not late */
+		} else {
 			/* WE OVERSLEPT. What this branch does with the debt is the whole
 			 * difference between a clock master and a process that happens to
 			 * send packets.
@@ -2123,18 +2278,15 @@ int reac_pacer_open(struct reac_pacer *p, const struct reac_pacer_cfg *cfg)
 	 * 44.1 kHz measured 2026-09-11. */
 	struct reac_console_cfg ccfg_buf =
 		cfg->console.out_channels ? cfg->console : REAC_CONSOLE_CFG_IDLE;
-	ccfg_buf.console_field = reac_pace_code(cfg->fps);
+	ccfg_buf.pace_code = reac_pace_code(cfg->fps);
 	reac_master_init(&p->master, p->src, &ccfg_buf, cfg->fps);
 
 	/* MASTER head-amp DMX send table. Off unless the caller passes at
-	 * least one setting: an all-unset table's next() always returns 0, so the
+	 * least one cell: an all-unset table's next() always returns 0, so the
 	 * downstream stays byte-identical to a no-head-amp master. Loaded here (before
-	 * the pacer thread starts) so the table is single-writer from the RT thread on
+	 * the pacer thread starts) so the tables are single-writer from the RT thread on
 	 * — no cross-thread mutation, no race with establishment. */
-	reac_headamp_tx_init(&p->headamp);
-	for (int i = 0; i < cfg->n_headamps; i++)
-		reac_headamp_tx_set(&p->headamp, cfg->headamps[i].ch,
-		                    cfg->headamps[i].param, cfg->headamps[i].value);
+	reac_pacer_headamp_start(p, cfg->headamps);
 	/* The re-assert cadence, converted from seconds to FRAMES at this wire rate
 	 * (docs/HEADAMP-REASSERT-POLICY.md). The table counts silent slots, not time,
 	 * so the period is rate-relative and has to be re-stated whenever the pace
@@ -2199,15 +2351,13 @@ int reac_pacer_open(struct reac_pacer *p, const struct reac_pacer_cfg *cfg)
 			                "box's unicast to our spoofed MAC\n");
 	}
 
-	/* Best-effort (Linux >=4.20): don't echo our own 8000 fps broadcast into
-	 * our RX queue. The classifier's src==ours software filter stays mandatory
-	 * either way (hub/loopback echoes, older kernels). */
-#ifdef PACKET_IGNORE_OUTGOING
+	/* Best-effort: don't echo our own 8000 fps broadcast into our RX queue. The
+	 * classifier's src==ours software filter stays mandatory either way (hub and
+	 * loopback echoes). */
 	{
 		int one = 1;
 		setsockopt(fd, SOL_PACKET, PACKET_IGNORE_OUTGOING, &one, sizeof one);
 	}
-#endif
 
 	p->handle = reac_handle_adopt(fd);
 	if (!p->handle) {

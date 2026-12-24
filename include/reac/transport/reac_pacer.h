@@ -40,6 +40,7 @@
 #include <reac/reac_master.h>
 #include <reac/reac_disco.h>
 #include <reac/reac_headamp_tx.h>
+#include <reac/reac_headamp_bank.h>
 #include <reac/reac_clock.h>
 #include <reac/reac_arbitration.h>  /* enum reac_pace_source: what a segment PUBLISHES */
 #include <reac/reac_cfg.h>   /* enum reac_rate_refuse, REAC_RATE_ALL_BITS */
@@ -63,6 +64,9 @@ struct reac_frame_ring {
 	_Atomic uint64_t underruns; /* consumer: slots with no frame ready */
 };
 
+/* Returns 0, or -1 when the request is refused: zero slots, a slot count whose
+ * power-of-two ceiling overflows 32 bits, slot_sz outside REAC_FRAME_BYTES..UINT16_MAX,
+ * or an allocation failure. On -1 nothing is allocated (buf and len are NULL). */
 int  reac_frame_ring_init(struct reac_frame_ring *r, uint32_t slots, uint32_t slot_sz);
 void reac_frame_ring_free(struct reac_frame_ring *r);
 /* PRODUCER: copy one frame in. Drops (overrun) the NEWEST if full — SPSC forbids
@@ -199,6 +203,10 @@ enum reac_pacer_evkind {
 	                          * applied ppm*1000 LE int32, blk[4..]=device label.
 	                          * ONLY ever pushed when following is ENABLED —
 	                          * with the knob unset the transcript is unchanged.   */
+	REAC_PEV_LAUNCH_QUEUE,   /* the etf queue and the system clock: a=1 the clock was
+	                          * set back and the pacer times its own frames,
+	                          * blk[0..7]=by how many ns, LE; a=0 launch times are in
+	                          * use again, b=1 because the queue was renewed.       */
 };
 
 /* Cause codes for REAC_PEV_STATE blk[0]: 0..3 = the reac_master_rx_event that
@@ -232,9 +240,9 @@ struct reac_pacer_event {
  * per-channel phantom/pad/sens prop on the master node; the PipeWire main-loop
  * prop handler enqueues the change here and the RT pacer thread drains + applies
  * it. SPSC, opposite direction from the event ring: PRODUCER = main loop,
- * CONSUMER = the pacer thread. Each entry is a reac_headamp_pack()'d triple, so a
- * whole (ch,param,value) command is one atomic word and the RT reader can never
- * see a torn triple. 64 slots absorbs a controller pushing a full desk's worth of
+ * CONSUMER = the pacer thread. Each entry is a reac_headamp_pack()'d command, so the
+ * whole of it (box,ch,param,value) is one atomic word and the RT reader can never
+ * see a torn one. 64 slots absorbs a controller pushing a full desk's worth of
  * head-amp state in one gesture faster than the pacer drains one per slot. */
 #define REAC_HEADAMP_CMD_RING 128  /* power of two */
 
@@ -252,11 +260,11 @@ struct reac_pacer_cfg {
 	const uint8_t *src_mac;   /* our master MAC (Roland OUI); NULL -> a stand-in */
 	struct reac_console_cfg console;  /* box I/O advertised downstream; a zero
 	                                   * out_channels -> the S-1608 default */
-	/* Optional MASTER head-amp send table: the operator's per-channel
-	 * phantom/pad/sens, loaded into the DMX re-assert scheduler at open. NULL/0 ->
-	 * the head-amp overlay is entirely off and the downstream is unchanged. */
-	const struct reac_headamp_setting *headamps;
-	int n_headamps;
+	/* Optional MASTER head-amp values: per-channel phantom/pad/sens, those of
+	 * each box known from before and those of every box, copied at open. NULL or
+	 * empty -> nothing is overlaid until a controller sets a cell, and the
+	 * downstream is unchanged. */
+	const struct reac_headamp_bank *headamps;
 	/* Clock discipline (#75). 0 (the default) = the pacer advances its deadline by
 	 * the fixed nominal period exactly as it always has — no discipline object is
 	 * consulted, no reference is read, and the emission is byte- and
@@ -377,7 +385,13 @@ struct reac_pacer {
 	 * Must be allocation-free and non-blocking: this fires on the RT path. */
 	void  *session_ctx;
 	void (*on_session)(void *ctx, const uint8_t mac[6], unsigned session);
-	struct reac_headamp_tx headamp;  /* MASTER head-amp DMX send (off unless set) */
+	struct reac_headamp_tx headamp;  /* MASTER head-amp DMX send (off unless set):
+	                                  * the table of the box headamp_mac */
+	/* THE VALUES OF EVERY BOX THIS SEGMENT HAS HAD (reac_headamp_bank.h). `headamp`
+	 * is loaded from it when the master latches a box that is not the one it was
+	 * loaded for, before that box's grant leaves. PACER-THREAD-ONLY once running. */
+	struct reac_headamp_bank headamp_bank;
+	uint64_t headamp_mac;            /* packed; 0 = no box yet, the cells of every box */
 	struct reac_handle *handle;      /* the segment; NULL if not open (reac_handle.h) */
 	int ifindex;
 	long period_ns;                  /* 1e9 / fps */
@@ -514,11 +528,11 @@ struct reac_pacer {
 	/* Live head-amp command ring: producer = PipeWire main loop
 	 * (reac_pacer_headamp_set), consumer = the RT pacer thread
 	 * (reac_pacer_headamp_drain). Each cell is a reac_headamp_pack()'d
-	 * (ch,param,value) — one atomic word, no torn triple. The pacer thread
-	 * remains the SOLE writer of the head-amp TABLE (it applies drained commands
-	 * via reac_headamp_tx_set), so the emit path (reac_headamp_tx_next) needs no
+	 * (box,ch,param,value) — one atomic word, never torn. The pacer thread
+	 * remains the SOLE writer of the head-amp TABLES (it applies drained commands
+	 * to the box they name), so the emit path (reac_headamp_tx_next) needs no
 	 * lock and stays RT-safe. */
-	_Atomic uint32_t ha_cmd[REAC_HEADAMP_CMD_RING];
+	_Atomic uint64_t ha_cmd[REAC_HEADAMP_CMD_RING];
 	_Atomic uint32_t ha_cmd_head, ha_cmd_tail;  /* free-running u32 indices */
 	_Atomic uint64_t ha_cmd_drops;              /* commands dropped (ring full) */
 	_Atomic uint64_t ha_cmd_applied;            /* commands drained + applied (diag) */
@@ -668,19 +682,42 @@ int  reac_pacer_log_drain(struct reac_pacer *p, FILE *out);
 
 /* LIVE head-amp control. PRODUCER side — call from the PipeWire main
  * loop (the node's prop handler). Enqueues one per-channel (ch,param,value)
- * change for the RT pacer thread to apply to the head-amp send table, so an
+ * change of ONE BOX for the RT pacer thread to apply to that box's values, so an
  * external controller can drive the box preamps at runtime (mixer knob -> prop ->
- * real box). Master-role only (a slave never SENDS head-amp). Non-blocking and
- * lock-free: it packs the triple into one atomic word and pushes it into the
- * SPSC command ring — no syscall, no lock, safe to call from the loop thread.
- * Returns 1 if queued, 0 if the ring was full (the change is dropped; the DMX
- * re-assert would carry a later value anyway). */
-int  reac_pacer_headamp_set(struct reac_pacer *p, uint8_t ch, uint8_t param,
-                            uint8_t value);
+ * real box). `mac48` is the box the controller means (reac_pacer_box_mac48). When
+ * another box has the segment by the time the command is applied, it changes the
+ * values of the box it names and nothing is sent to the one that is there.
+ * Master-role only (a slave never SENDS head-amp). Non-blocking and lock-free: one
+ * atomic word into the SPSC command ring — no syscall, no lock, safe to call from
+ * the loop thread.
+ * Returns 1 if queued, 0 if the ring was full (nothing is queued; the caller may
+ * try again), -1 if the command names no box (mac48 0) or a cell no table holds. */
+int  reac_pacer_headamp_set(struct reac_pacer *p, uint64_t mac48, uint8_t ch,
+                            uint8_t param, uint8_t value);
+
+/* The values a master starts with. reac_pacer_open calls it; exposed so an offline
+ * test starts from the same state.
+ *
+ * Before: the pacer thread does not run; `from` may be NULL (none).
+ * After:  the bank is a copy of `from` and the send table holds the cells of every
+ *         box, which is what a master with no box yet has. */
+void reac_pacer_headamp_start(struct reac_pacer *p, const struct reac_headamp_bank *from);
+
+/* The master's step for one slot: reac_master_next, and the head-amp table of the box it
+ * may have latched. A join that comes before the opening transfer is over waits in the
+ * master and is taken in here, on no frame at all.
+ *
+ * Before: called once a slot, before the slot's frame is stamped.
+ * After:  the return value, *counter and *tmpl_idx are reac_master_next's; the send table
+ *         is the one of the box the master holds.
+ * PACER-THREAD-ONLY in production; exposed so an offline test runs the loop's own step. */
+enum reac_master_emit reac_pacer_master_step(struct reac_pacer *p, uint16_t *counter,
+                                             int *tmpl_idx);
 
 /* CONSUMER side — drain every queued live head-amp command and apply it to the
- * send table via reac_headamp_tx_set (arming the table + marking each cell dirty
- * so the change goes out as an edge, then re-asserts). The RT pacer thread calls
+ * values of the box it names; when that box is the one the send table is for, to
+ * the send table too via reac_headamp_tx_set (arming the table + marking each cell
+ * dirty so the change goes out as an edge, then re-asserts). The RT pacer thread calls
  * this once per slot; it is exposed so the offline test can drive the same
  * apply path without the RT thread. Returns the number of commands applied.
  * PACER-THREAD-ONLY in production (it is the sole writer of the head-amp table). */
@@ -890,6 +927,57 @@ enum reac_pacer_backend reac_pacer_backend(const struct reac_pacer *p);
  * The string is static storage owned by the library; the caller copies or prints
  * it and never frees it. */
 const char *reac_pacer_backend_refusal(const struct reac_pacer *p);
+
+/* ---- THE SYSTEM CLOCK WAS SET BACK (docs/ETF-PACING.md) ----------------------
+ *
+ * Launch times are CLOCK_TAI, which follows every set of the system time, and the etf
+ * queue refuses one that is earlier than the last it released. So after the clock is set
+ * back the queue takes nothing until the clock has caught up. The pacer then sends past
+ * the queue and times its own frames, and goes back to launch times by itself.
+ *
+ * THE OLD FRAMES ARE NOT HARMLESS. The frames of one lead (20 at 8000 fps and the default
+ * lead) stay in the queue, and leave when their launch times come round again: once, in
+ * the cadence, with the counter, the audio and the control block they were given before
+ * the clock was set. A head-amp record among them puts its old value back on the box, and
+ * the newer value is not sent again, because the master asserts a value once. What a
+ * stagebox makes of a counter that goes back is not measured.
+ *
+ * So whoever put the etf queue on the device replaces it, which drops those frames and
+ * makes launch times usable at once:
+ *
+ *     uint32_t hold = reac_pacer_launch_queue_stale(p);
+ *     if (hold && reac_etf_qdisc_install(ifindex, 0) == 0)
+ *             reac_pacer_launch_queue_renewed(p, hold);
+ *
+ * The library does not do it: it needs CAP_NET_ADMIN and it waits for the kernel.
+ *
+ * A `tc` DROP DOES NOT STOP THESE FRAMES. What is sent past the queue is sent past the
+ * device's egress filters too. A daemon that keeps a port silent with a clsact drop
+ * forbids that way first: reac_pacer_launch_queue_bypass(). */
+
+/* Does the queue refuse? 0 while it is usable, or not in use; otherwise the number of this
+ * hold. Read it BEFORE the queue is replaced.
+ * WHO: any thread but a signal handler's, from reac_pacer_open to reac_pacer_close. One
+ * atomic read; a daemon asks in the loop that drains the pacer's log. */
+uint32_t reac_pacer_launch_queue_stale(const struct reac_pacer *p);
+
+/* The queue was replaced for `hold`, and is empty: use launch times again. The pacer
+ * ignores the number of any other hold, so a clock that is set twice is not answered with
+ * the queue of the first time.
+ * WHO: the thread that replaced the queue, after the install answered 0, from
+ * reac_pacer_open to reac_pacer_close. One thread, never the pacer's own. One atomic
+ * write; it does not wait for the pacer, which takes it in its next slot. */
+void reac_pacer_launch_queue_renewed(struct reac_pacer *p, uint32_t hold);
+
+/* May the pacer send past the queue while the queue refuses? It may, unless this says 0.
+ *
+ * A FRAME THAT GOES PAST THE QUEUE GOES PAST ALL OF THE DEVICE'S EGRESS, a `clsact` drop
+ * included. So a daemon that keeps a port silent with such a drop says 0 BEFORE it
+ * installs the drop, and 1 after it has taken the drop off. While it is 0 the frames of a
+ * hold are handed to the queue like any other, and the drop or the queue discards them.
+ * WHO: any thread but a signal handler's, from reac_pacer_open to reac_pacer_close. One
+ * atomic write; the pacer takes it in its next slot, so within one frame's time. */
+void reac_pacer_launch_queue_bypass(struct reac_pacer *p, int allowed);
 
 /* ---- THE HARDWARE LAUNCH'S INSTRUMENT OF RECORD (docs/ETF-PACING.md) ---------
  *

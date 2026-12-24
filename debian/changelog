@@ -1,3 +1,89 @@
+libreac (1.13.0) unstable; urgency=medium
+
+  * 48 V, pad and gain are kept for each stagebox: a box plugged in after
+    another no longer gets the 48 V of the first (#117).
+  * A slave answers its master's identity poll on the next slot (#119).
+  * The refusal box-present-not-joining is gone: such a box joins by itself
+    (#120).
+  * The pacer keeps its cadence when the system clock is set back or
+    steps, and takes the pace of a live rate change (#127).
+  * The box role sends the inputs' fresh audio in every frame, its control
+    frames too (#127).
+  * New: a daemon can forbid the way past the launch queue, so a port that
+    is kept silent sends nothing (#127).
+  * A desk that enrols a stagebox is still read as the desk, so its wire is
+    never taken for a free one (#129).
+  * libreac-transport needs reac-pw 1.0.46 or later.
+
+ -- Pau Aliagas <linuxnow@gmail.com>  Wed, 23 Dec 2026 19:15:00 +0100
+
+libreac (1.12.3) unstable; urgency=medium
+
+  * The soname of both libraries is 1 again (libreac.so.1, libreac-transport.so.1),
+    so a release no longer breaks the programs built against the one before; the
+    packages are libreac1 and libreac-transport1. No code changes.
+
+ -- Pau Aliagas <linuxnow@gmail.com>  Thu, 03 Dec 2026 12:00:00 +0100
+
+libreac (1.12.2) unstable; urgency=medium
+
+  * Release 1.12.2: 1.12.1 was served in the quick set only (fc45 x86_64 rpm, trixie arm64 deb); this release is the same
+    code published to the full matrix (fc45 aarch64, Debian bookworm and trixie, amd64 and arm64), because a cell is
+    filled by a new version tag, never by a dispatch. The soname is the release version: libreac.so.1.12.2,
+    libreac-transport.so.1.12.2; the packages are libreac1.12.2 and libreac-transport1.12.2.
+
+ -- Pau Aliagas <linuxnow@gmail.com>  Fri, 27 Nov 2026 01:00:00 +0100
+
+libreac (1.12.1) unstable; urgency=medium
+
+  * Release 1.12.1: 1.12.0 was tagged but never served (its publish was refused
+    by the channel gate: reac-pw 1.0.44 needs libreac.so.7). This release is
+    the same code with .github/release-same-pass, so the tag run excuses
+    reac-pw and reac-stageboxes, which are rebuilt against it in the same pass
+    (reac-pw 1.1.0). The soname is the release version: libreac.so.1.12.1,
+    libreac-transport.so.1.12.1; the packages are libreac1.12.1 and
+    libreac-transport1.12.1. Everything else is as in 1.12.0, below.
+
+ -- Pau Aliagas <linuxnow@gmail.com>  Thu, 26 Nov 2026 10:00:00 +0100
+
+libreac (1.12.0) unstable; urgency=medium
+
+  * The soname of both libraries is the release version (libreac.so.1.12.0,
+    libreac-transport.so.1.12.0), so dpkg ties each program to the libreac it
+    was built against; the packages are libreac1.12.0 and
+    libreac-transport1.12.0. The ABI promise is gone: LIBREAC_ABI, the layout
+    table with its test and generator, and the version ranges that served it.
+  * Removed: the append-only enum rule, reac_decode_plain_le, the width-keyed
+    reac_ctrl_build_config_announce (use reac_ctrl_build_as with a catalogue
+    row), the REAC_ROLE_STATE_APPLIED / _REESTABLISH_PENDING aliases, the
+    console_field member name (pace_code), the byte-swapped pcap reader and
+    the fallback for kernels older than 4.20.
+  * The Python binding loads the soname of its own release.
+  * The hardware launch (#64): reac_etf_qdisc_install_offload and
+    reac_etf_qdisc_offloaded install and read back mqprio + etf offload, all
+    or nothing; the ETF socket carries REAC_ETF_QDISC_PRIO; and
+    reac_pacer_launch_stamps_arm / reac_pacer_launch_stamps sample the NIC's
+    TX hardware stamps against each frame's launch time.
+  * A REAC segment is a physical NIC or a VLAN on one (#65): reac_ifscan
+    reads it from sysfs (reac_ifscan_is_physical) and never listens on a
+    bridge, veth, tun/tap or macvlan unless reac_ifscan_set_allow_virtual
+    names it.
+  * The head-amp record is role-blind (#57).
+  * rx (#70): update_ppm saturates ppm_error_milli at INT_MAX/INT_MIN and
+    refuses a non-finite estimate (0), which no longer bumps ppm_seq; the
+    graph clock's ppm_milli (reac_pacer_clock_publish_graph) goes through the
+    same saturation.
+  * reac_braid_encode (#71) takes audio_len and returns 0 written or -1
+    refused (a NULL region, a width not even 2..40, a buffer shorter than
+    n_ch * 36) before its first write.
+  * reac_frame_ring_init (#72) refuses a request the ring cannot hold: a zero
+    or rounding-overflowing slot count, a slot smaller than one frame or wider
+    than the u16 length field, or a byte count that overflows size_t.
+  * Releases publish to the FreeREAC channel (FreeREAC/freereac.github.io),
+    signed by the FreeREAC release key (#79).
+
+ -- Pau Aliagas <linuxnow@gmail.com>  Mon, 16 Nov 2026 20:00:00 +0000
+
 libreac (1.11.0) unstable; urgency=medium
 
   * ABI break: struct pcap_source gains skipped_oversized, so libreac.so.6

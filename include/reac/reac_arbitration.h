@@ -209,16 +209,12 @@ const char *reac_rival_refusal(enum reac_rival_kind k);
 
 /**
  * The segment's coded refusal — why this segment is not carrying audio, in one word the
- * surface can render a remedy for.
+ * surface can render a remedy for: the rival's code (reac_rival_refusal), or `"none"`.
  *
- * A rival always wins the report: a stagebox strapped to master is why nothing else can
- * happen. Otherwise the case auto-spine §3b names — a box HEARD but not joining, which a REAC
- * box does only on link-up, so it will sit there forever and no amount of waiting fixes it.
- * That state was a journal line every ten seconds and an eternal spinner on the surface; a
- * control refuses VISIBLY or it has not refused.
- *
- * `probing` is the master FSM's own answer about itself, `box_present` whether any box frame
- * has been classified on this wire, `joins` how many validated JOINs arrived. Pure.
+ * `box-present-not-joining` is retired (2026-12-03, §6 Q4 of the arbitration spec): a box
+ * heard while we probe is woken by our completed scene push, with no link bounce, measured at
+ * a desk and at our own master. `probing`, `box_present` and `joins` are kept for the callers
+ * and no longer decide anything. Pure.
  */
 const char *reac_segment_refusal(enum reac_rival_kind rival, int probing,
                                  int box_present, uint64_t joins);

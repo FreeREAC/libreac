@@ -42,6 +42,9 @@
  * while the S-4000H's own JOIN records and its stream came at 32. The frame
  * carrying a declaration is not sized by what it declares.
  *
+ * ANOTHER BOX OF THE SAME MODEL (`FAKE_BOX_MAC=00:40:ab:06:06:06`) differs from the first
+ * in its address and in nothing else, which is what a master has to tell them apart by.
+ *
  * DROPPED MODE (`FAKE_BOX_DROPPED=1`) is the OTHER box, and the difference between
  * the two is the whole of reac-pw's wake ladder. An S-1608 that has torn its
  * master down answers no frame at all: its decompiled FSM leaves that state on
@@ -73,7 +76,7 @@
 #include <unistd.h>
 
 /* The S-4000S-3208 of the capture, and its frames, verbatim. */
-static const uint8_t BOX_MAC[6] = { 0x00, 0x40, 0xab, 0xc4, 0x08, 0xbc };
+static uint8_t BOX_MAC[6] = { 0x00, 0x40, 0xab, 0xc4, 0x08, 0xbc };
 
 static const uint8_t COMMIT_REPORT[32] = {
 	0x01, 0x03, 0x00, 0x10, 0x84, 0x00, 0x00, 0x00,
@@ -184,6 +187,14 @@ int main(int argc, char **argv)
 		        reac_ctrl_box_frame_len(stream_ch));
 	}
 	const uint8_t *declaration = model ? model_blk : COMMIT_REPORT;
+	const char *mac_env = getenv("FAKE_BOX_MAC");
+	char past;
+	if (mac_env && sscanf(mac_env, "%2hhx:%2hhx:%2hhx:%2hhx:%2hhx:%2hhx%c", &BOX_MAC[0],
+	                      &BOX_MAC[1], &BOX_MAC[2], &BOX_MAC[3], &BOX_MAC[4], &BOX_MAC[5],
+	                      &past) != 6) {
+		fprintf(stderr, "fake_box: FAKE_BOX_MAC '%s' is no address\n", mac_env);
+		return 2;
+	}
 
 	/* DEAF UNTIL IT IS BOUND, through the library's own door (reac_packet_socket.h).
 	 * This tool sits on a cable and answers masters: a socket that hears every

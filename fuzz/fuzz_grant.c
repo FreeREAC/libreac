@@ -60,7 +60,7 @@
  * (cdea 04 03 0014; record 12 12 01 00 is the ACK of the box's join, record
  * 12 12 00 00 is the marker before group B). Copied from the measured bytes, so
  * the harness does not take them from the library it checks.
- * contract: include/reac/reac_ctrlblk.h:908-930 (the sweep's order and
+ * contract: include/reac/reac_ctrlblk.h:919-930 (the sweep's order and
  * REAC_GRANT_HEAD_ACK, REAC_GRANT_HEAD_MARK); reac.ksy `join_grant_data` (a master
  * sends 06 00 01 00) */
 static const uint8_t HEAD_ACK[34] = {
@@ -83,7 +83,7 @@ static const uint8_t POLL[REAC_GRANT_GROUPB_LEN][3] = {
 };
 
 /* A legal head-amp value: SENS 0..REAC_HEADAMP_SENS_MAX, phantom and pad 0 or 1.
- * contract: include/reac/reac_headamp_tx.h:159-161, include/reac/reac_ctrlblk.h:273
+ * contract: include/reac/reac_headamp_tx.h:176-178, include/reac/reac_ctrlblk.h:273
  * (REAC_HEADAMP_SENS_MAX) */
 static int value_ok(uint8_t param, uint8_t value)
 {
@@ -99,13 +99,13 @@ static void check_row(const uint8_t row[34])
 	/* Each sweep row is a cd ea link-4 SINGLE, and its block [2..33] sums to 0.
 	 * contract: reac.ksy `frame_type` (0xcdea: control); include/reac/reac_grant.h:4
 	 * (the cdea 04 03 grant), include/reac/reac_ctrlblk.h:46, :66-70
-	 * mutant: include/reac/reac_ctrlblk.h:925 `0xcd` -> `0xce`
+	 * mutant: include/reac/reac_ctrlblk.h:942 `0xcd` -> `0xce`
 	 * input: box-base0-w8
-	 * mutant: include/reac/reac_ctrlblk.h:925 `0xea` -> `0xeb`
+	 * mutant: include/reac/reac_ctrlblk.h:942 `0xea` -> `0xeb`
 	 * input: box-base0-w8
-	 * mutant: include/reac/reac_ctrlblk.h:925 `0x03` -> `0x02`
+	 * mutant: include/reac/reac_ctrlblk.h:942 `0x03` -> `0x02`
 	 * input: box-base0-w8
-	 * mutant: include/reac/reac_ctrlblk.h:927 `0x78` -> `0x79`
+	 * mutant: include/reac/reac_ctrlblk.h:944 `0x78` -> `0x79`
 	 * input: box-base0-w8 */
 	if (row[0] != 0xcd || row[1] != 0xea || row[2] != REAC_LINK_RECORD ||
 	    row[3] != REAC_SEG_SINGLE || (s & 0xff) != 0)
@@ -123,14 +123,14 @@ static void check_groupa(const uint8_t row[34], uint8_t ch, uint8_t param,
 	/* The row parses as HEADAMP for this channel, parameter and effective value,
 	 * and its inner record and block checksums close. The value 0 for width 40
 	 * is caught only because rows is a u8: a 40-wide sweep needs 128 rows.
-	 * contract: include/reac/reac_ctrlblk.h:819-821 (group A: one head-amp record
+	 * contract: include/reac/reac_ctrlblk.h:830-821 (group A: one head-amp record
 	 * per allocated channel per parameter), include/reac/reac_grant.h:100-103 (the
 	 * value is tx's cell when set, else the default)
 	 * mutant: src/reac_ctrlblk.c:326 `REAC_CTRL_HEADAMP` -> `REAC_CTRL_GRANT`
 	 * input: box-base0-w8
-	 * mutant: src/reac_ctrlblk.c:1468 `base + c` -> `base + c - 1`
+	 * mutant: src/reac_ctrlblk.c:1488 `base + c` -> `base + c - 1`
 	 * input: box-base0-w8
-	 * mutant: src/reac_ctrlblk.c:1462 `base, p, values[p]` -> `base, p ^ (p < 2), values[p]`
+	 * mutant: src/reac_ctrlblk.c:1482 `base, p, values[p]` -> `base, p ^ (p < 2), values[p]`
 	 * input: box-base0-w8
 	 * mutant: src/reac_grant.c:168 `reac_grant_headamp_value(tx, ch, p);` -> `w == REAC_GRANT_MAX_WIDTH ? 0 : reac_grant_headamp_value(tx, ch, p);`
 	 * input: box-base0-w40-rows128
@@ -152,7 +152,7 @@ static void check_groupa(const uint8_t row[34], uint8_t ch, uint8_t param,
 	 * contract: include/reac/reac_ctrlblk.h:53-55 (the 7-bit DT1 sum), :105-108 (the
 	 * record runs frame[34..39]). A record window that the builder and the verifier
 	 * both read wrong keeps the check above true.
-	 * mutant: src/reac_ctrlblk.c:811 `HEADAMP_REC_LEN  6` -> `HEADAMP_REC_LEN  7`
+	 * mutant: src/reac_ctrlblk.c:838 `HEADAMP_REC_LEN  6` -> `HEADAMP_REC_LEN  7`
 	 * input: box-base0-w8 */
 	if ((s & 0x7f) != 0)
 		abort();
@@ -161,9 +161,9 @@ static void check_groupa(const uint8_t row[34], uint8_t ch, uint8_t param,
 	 * value itself; the check above asks reac_headamp_tx_effective, which the
 	 * sweep builder calls too.
 	 * contract: include/reac/reac_grant.h:100-103 (the value is the cell's when
-	 * set, else the default), include/reac/reac_headamp_tx.h:171-172 (the table
+	 * set, else the default), include/reac/reac_headamp_tx.h:194-197 (the table
 	 * gives back the value set)
-	 * mutant: src/reac_headamp_tx.c:32 `t->value[ch][param] = value;` -> `memset(t->value, 0, sizeof t->value); t->value[ch][param] = value;`
+	 * mutant: src/reac_headamp_tx.c:34 `t->value[ch][param] = value;` -> `memset(t->value, 0, sizeof t->value); t->value[ch][param] = value;`
 	 * input: box-base0-w8 */
 	if (p.value != want)
 		abort();
@@ -202,24 +202,24 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		uint8_t ch = fuzz_u8(&in), param = fuzz_u8(&in), value = fuzz_u8(&in);
 		int r = reac_headamp_tx_set(tx, ch, param, value);
 		/* An unknown parameter has no value and no default.
-		 * contract: include/reac/reac_headamp_tx.h:167-168, :173
-		 * mutant: src/reac_headamp_tx.c:69 `return 0;` -> `return 1;`
+		 * contract: include/reac/reac_headamp_tx.h:176-178, :180-186
+		 * mutant: src/reac_headamp_tx.c:71 `return 0;` -> `return 1;`
 		 * input: refused-cells
-		 * mutant: src/reac_headamp_tx.c:61 `return 0;` -> `return 1;`
+		 * mutant: src/reac_headamp_tx.c:63 `return 0;` -> `return 1;`
 		 * input: refused-cells */
 		if (param >= REAC_HEADAMP_NPARAMS &&
 		    (reac_headamp_tx_effective(tx, ch, param) != 0 || reac_headamp_default(param) != 0))
 			abort();
 		/* A set is accepted exactly when the channel is in the table and the value
 		 * is legal for the parameter.
-		 * contract: include/reac/reac_headamp_tx.h:156-161
-		 * mutant: src/reac_headamp_tx.c:19 `value <= 0x01` -> `value <= 0x02`
+		 * contract: include/reac/reac_headamp_tx.h:176-178
+		 * mutant: src/reac_headamp_tx.c:21 `value <= 0x01` -> `value <= 0x02`
 		 * input: refused-cells */
 		if (r != ((ch < REAC_HEADAMP_MAX_CH && value_ok(param, value)) ? 0 : -1))
 			abort();
 		/* After an accepted set, the table gives back the value that was set.
-		 * contract: include/reac/reac_headamp_tx.h:171-172
-		 * mutant: src/reac_headamp_tx.c:32 `= value;` -> `= 0;`
+		 * contract: include/reac/reac_headamp_tx.h:180-186
+		 * mutant: src/reac_headamp_tx.c:34 `= value;` -> `= 0;`
 		 * input: box-base0-w8 */
 		if (r == 0 && reac_headamp_tx_effective(tx, ch, param) != value)
 			abort();
@@ -236,18 +236,18 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 			uint8_t v = reac_headamp_tx_effective(tx, (uint8_t)c, p);
 			uint8_t d = reac_headamp_default(p);
 			/* An unset cell carries the enrolling default, and the default is what
-			 * reac_headamp_tx.h:165-168 states: phantom off and pad off (+48 V
+			 * reac_headamp_tx.h:188-192 states: phantom off and pad off (+48 V
 			 * into a ribbon mic can destroy it), SENS not zero (the box enrols
 			 * only a channel armed with a real value). The expected values are
 			 * the header's, not the library's.
-			 * contract: include/reac/reac_headamp_tx.h:165-168, :171-174
-			 * mutant: src/reac_headamp_tx.c:51 `0x00` -> `0x01`
+			 * contract: include/reac/reac_headamp_tx.h:188-192, :194-199
+			 * mutant: src/reac_headamp_tx.c:53 `0x00` -> `0x01`
 			 * input: box-base0-w8
-			 * mutant: src/reac_headamp_tx.c:52 `0x00` -> `0x01`
+			 * mutant: src/reac_headamp_tx.c:54 `0x00` -> `0x01`
 			 * input: box-base0-w8
-			 * mutant: src/reac_headamp_tx.c:53 `0x20` -> `0x00`
+			 * mutant: src/reac_headamp_tx.c:55 `0x20` -> `0x00`
 			 * input: box-base0-w8
-			 * mutant: src/reac_headamp_tx.c:74 `return reac_headamp_default(param);` -> `return 0;`
+			 * mutant: src/reac_headamp_tx.c:76 `return reac_headamp_default(param);` -> `return 0;`
 			 * input: box-base0-w8 */
 			if (v != d || !value_ok(p, d) || (p == REAC_HEADAMP_SENS ? d == 0 : d != 0))
 				abort();
@@ -303,9 +303,9 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		/* The sweep has SWEEP_LEN(width) rows, and is refused when the buffer is
 		 * smaller.
 		 * contract: include/reac/reac_grant.h:62-65, :96-98
-		 * mutant: src/reac_ctrlblk.c:1433 `max < n` -> `max <= n`
+		 * mutant: src/reac_ctrlblk.c:1453 `max < n` -> `max <= n`
 		 * input: box-base0-w40-rows128
-		 * mutant: src/reac_ctrlblk.c:1474 `return k;` -> `return k + 1;`
+		 * mutant: src/reac_ctrlblk.c:1494 `return k;` -> `return k + 1;`
 		 * input: box-base0-w8 */
 		if (n != (rows >= want ? want : -1))
 			abort();
@@ -314,14 +314,14 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 				check_row(sweep[k]);
 			/* Row 0 is HEAD_ACK and row 4 is HEAD_MARK, byte for byte. Both frames
 			 * pass check_row, so only this check sees them swapped.
-			 * mutant: src/reac_ctrlblk.c:1460 `GRANT_HEAD_ACK` -> `GRANT_HEAD_MARK`
+			 * mutant: src/reac_ctrlblk.c:1480 `GRANT_HEAD_ACK` -> `GRANT_HEAD_MARK`
 			 * input: box-base0-w8
-			 * mutant: src/reac_ctrlblk.c:1464 `GRANT_HEAD_MARK` -> `GRANT_HEAD_ACK`
+			 * mutant: src/reac_ctrlblk.c:1484 `GRANT_HEAD_MARK` -> `GRANT_HEAD_ACK`
 			 * input: box-base0-w8 */
 			if (memcmp(sweep[0], HEAD_ACK, 34) != 0 || memcmp(sweep[4], HEAD_MARK, 34) != 0)
 				abort();
 			/* HEAD_ACK | A[base].0..2 | HEAD_MARK | B x6 | A[base+1..].0..2
-			 * contract: include/reac/reac_ctrlblk.h:908-914 (the sweep's order) */
+			 * contract: include/reac/reac_ctrlblk.h:919-914 (the sweep's order) */
 			for (uint8_t p = 0; p < REAC_HEADAMP_NPARAMS; p++)
 				check_groupa(sweep[1 + p], a.base, p, tx,
 				             want_of(was_set, set_to, a.base, p));
@@ -333,9 +333,9 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 			for (int i = 0; i < REAC_GRANT_GROUPB_LEN; i++) {
 				uint8_t poll[34];
 				/* Group B is the identity poll, byte for byte.
-				 * mutant: src/reac_ctrlblk.c:1466 `GRANT_GROUPB[i]` -> `GRANT_GROUPB[5 - i]`
+				 * mutant: src/reac_ctrlblk.c:1486 `GRANT_GROUPB[i]` -> `GRANT_GROUPB[5 - i]`
 				 * input: box-base0-w8
-				 * mutant: src/reac_ctrlblk.c:1346 `i >= REAC_GRANT_GROUPB_LEN` -> `i >= REAC_GRANT_GROUPB_LEN - 1`
+				 * mutant: src/reac_ctrlblk.c:1366 `i >= REAC_GRANT_GROUPB_LEN` -> `i >= REAC_GRANT_GROUPB_LEN - 1`
 				 * input: box-base0-w8 */
 				if (reac_ctrl_identity_poll_block(i, poll) != 0 ||
 				    memcmp(poll, sweep[5 + i], 34) != 0)
@@ -348,9 +348,9 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 				 * contract: include/reac/reac_ctrlblk.h:611-613 (0x0000 (4),
 				 * 0x0600 (8), 0x1000 (17), 0x1011 (9), 0x1100 (17), 0x1111 (9)),
 				 * include/reac/reac_grant.h:17 (marker 12 11, TAG 05 00)
-				 * mutant: src/reac_ctrlblk.c:1336 `0x00, 0x00, 0x04, 0x77` -> `0x04, 0x00, 0x00, 0x77`
+				 * mutant: src/reac_ctrlblk.c:1356 `0x00, 0x00, 0x04, 0x77` -> `0x04, 0x00, 0x00, 0x77`
 				 * input: box-base0-w8
-				 * mutant: src/reac_ctrlblk.c:1338 `0x10, 0x00, 0x11, 0x5a` -> `0x10, 0x01, 0x10, 0x5a`
+				 * mutant: src/reac_ctrlblk.c:1358 `0x10, 0x00, 0x11, 0x5a` -> `0x10, 0x01, 0x10, 0x5a`
 				 * input: box-base0-w8 */
 				if (memcmp(sweep[5 + i] + 16, (const uint8_t[]){ 0x12, 0x11, 0x05, 0x00 }, 4) != 0 ||
 				    memcmp(sweep[5 + i] + 20, POLL[i], 3) != 0)
@@ -397,7 +397,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		uint8_t ch = 0xff, param = 0xff, value = 0xff;
 		int e = reac_headamp_tx_next(tx, &ch, &param, &value);
 		/* The scheduler answers 0 (nothing to send) or 1 (one record).
-		 * mutant: src/reac_headamp_tx.c:127 `return 1;` -> `return 2;`
+		 * mutant: src/reac_headamp_tx.c:129 `return 1;` -> `return 2;`
 		 * input: box-base0-w8 */
 		if (e != 0 && e != 1)
 			abort();
@@ -405,12 +405,12 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		 * its parameter, and the table's effective value for that cell: the
 		 * operator's value where set, the enrolling default where not. An edged
 		 * cell is a set cell, so its value is the effective value too.
-		 * contract: include/reac/reac_headamp_tx.h:171-174, :196-201
-		 * mutant: src/reac_headamp_tx.c:154 `(uint8_t)c` -> `(uint8_t)(c + 8)`
+		 * contract: include/reac/reac_headamp_tx.h:194-199, :219-227
+		 * mutant: src/reac_headamp_tx.c:156 `(uint8_t)c` -> `(uint8_t)(c + 8)`
 		 * input: replay-past-ceiling
-		 * mutant: src/reac_headamp_tx.c:125 `t->value[c][p]` -> `2`
+		 * mutant: src/reac_headamp_tx.c:127 `t->value[c][p]` -> `2`
 		 * input: box-base0-w8
-		 * mutant: src/reac_headamp_tx.c:156 `reac_headamp_tx_effective(t, (uint8_t)c, (uint8_t)p)` -> `0`
+		 * mutant: src/reac_headamp_tx.c:158 `reac_headamp_tx_effective(t, (uint8_t)c, (uint8_t)p)` -> `0`
 		 * input: replay-past-ceiling */
 		if (e == 1 && (ch >= REAC_HEADAMP_MAX_CH || !value_ok(param, value) ||
 		               value != reac_headamp_tx_effective(tx, ch, param)))
@@ -420,18 +420,18 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 		 * the value itself; the check above asks reac_headamp_tx_effective, which
 		 * the scheduler's replay calls too. On box-base-1-w8 the box is refused, so
 		 * no sweep runs and the scheduler alone sends the set cells.
-		 * contract: include/reac/reac_headamp_tx.h:171-174, :196-201
-		 * mutant: src/reac_headamp_tx.c:32 `t->value[ch][param] = value;` -> `memset(t->value, 0, sizeof t->value); t->value[ch][param] = value;`
+		 * contract: include/reac/reac_headamp_tx.h:194-199, :219-227
+		 * mutant: src/reac_headamp_tx.c:34 `t->value[ch][param] = value;` -> `memset(t->value, 0, sizeof t->value); t->value[ch][param] = value;`
 		 * input: box-base-1-w8 */
 		if (e == 1 && param < REAC_HEADAMP_NPARAMS &&
 		    value != want_of(was_set, set_to, ch, param))
 			abort();
 		/* An emitted cell is one the input set (an edge or a re-assert), or one
 		 * inside the scene armed above, clamped to the table.
-		 * contract: include/reac/reac_headamp_tx.h:178-183 (the replay covers
+		 * contract: include/reac/reac_headamp_tx.h:201-209 (the replay covers
 		 * base..base+width-1, clamped; a base past the table arms nothing),
 		 * :196-201 (changed cells first, then the replay)
-		 * mutant: src/reac_headamp_tx.c:154 `(uint8_t)c` -> `(uint8_t)(c - 8)`
+		 * mutant: src/reac_headamp_tx.c:156 `(uint8_t)c` -> `(uint8_t)(c - 8)`
 		 * input: replay-past-ceiling */
 		if (e == 1 && !(ch < REAC_HEADAMP_MAX_CH && param < REAC_HEADAMP_NPARAMS &&
 		                was_set[ch][param]) &&
@@ -439,9 +439,9 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 			abort();
 		/* An unset cell goes out only in the one complete replay of the scene armed
 		 * above, so at most once. An edge sends a set cell, and a re-assert sends
-		 * the set cells alone (reac_headamp_tx.h:196-201).
-		 * contract: include/reac/reac_headamp_tx.h:196-201
-		 * mutant: src/reac_headamp_tx.c:151 `if (t->replay_set_only &&` -> `if (0 &&`
+		 * the set cells alone (reac_headamp_tx.h:219-227).
+		 * contract: include/reac/reac_headamp_tx.h:219-227
+		 * mutant: src/reac_headamp_tx.c:153 `if (t->replay_set_only &&` -> `if (0 &&`
 		 * input: box-base0-w8 */
 		if (e == 1 && ch < REAC_HEADAMP_MAX_CH && param < REAC_HEADAMP_NPARAMS &&
 		    !was_set[ch][param] && unset_sent[ch][param]++ != 0)

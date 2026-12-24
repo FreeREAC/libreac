@@ -18,7 +18,9 @@
  *   DESK   a 40-wide BROADCAST downstream with its cfea master announce is the
  *          DESK, and arbitration reports it as the foreign master to join;
  *   BOX ON M a box that declares its model and then announces master (a stagebox
- *          strapped to master, §2b) is refused as a BOX, whatever its width. */
+ *          strapped to master, §2b) is refused as a BOX, whatever its width;
+ *   A DESK THAT ENROLS A BOX broadcasts the box's own join back, byte for byte, and is
+ *          still the desk. */
 #include <reac/reac.h>
 #include <reac/reac_ctrlblk.h>
 #include <reac/reac_disco.h>
@@ -62,11 +64,11 @@ static const struct reac_disco_entry *entry(const struct reac_disco_table *t,
 	return NULL;
 }
 
-/* The desk's own downstream frame: 40 wide, BROADCAST, from the desk. */
+/* The desk's own downstream frame: 40 wide, BROADCAST, from the desk. `f` holds a whole frame. */
 static size_t desk_downstream(uint8_t *f)
 {
 	float *none[1] = { NULL };
-	return (size_t)reac_downstream_build(f, 2048, none, 0, 12, 7, DESK);
+	return (size_t)reac_downstream_build(f, REAC_FRAME_BYTES, none, 0, 12, 7, DESK);
 }
 
 /* The same frame with the desk's cfea master announce over its control block. */
@@ -74,6 +76,25 @@ static size_t desk_announce(uint8_t *f)
 {
 	size_t len = desk_downstream(f);
 	memcpy(f + 16, FX_ANNOUNCE, sizeof FX_ANNOUNCE);
+	return len;
+}
+
+/* A captured control window (type word and block, 34 bytes) from its hex text. */
+static void hex34(const char *text, uint8_t win[34])
+{
+	for (int i = 0; i < 34; i++) {
+		unsigned v = 0;
+		sscanf(text + 2 * i, "%2x", &v);
+		win[i] = (uint8_t)v;
+	}
+}
+
+/* The desk's 1492 B broadcast from `mac` with one captured control window in it. */
+static size_t desk_says(uint8_t *f, const uint8_t mac[6], const uint8_t win[34])
+{
+	const size_t len = desk_downstream(f);
+	memcpy(f + 6, mac, 6);
+	memcpy(f + 16, win, 34);
 	return len;
 }
 
@@ -289,6 +310,139 @@ int main(void)
 		t.e[0].channels = REAC_MAX_CHANNELS;
 		t.e[0].announced_slots = 0x28;
 		CHK(reac_rival_kind_of(&t.e[0]) == REAC_RIVAL_DESK);
+	}
+
+	/* ---- THE DESK'S OWN GRANT, AND ITS OWN UNICAST FRAMES ----
+	 * A desk that enrols a box BROADCASTS the join and head-mark records the box sent it,
+	 * byte for byte, in its 1492 B downstream frame. And an M-300 that is switched on sends
+	 * three 340 B unicast frames before its stream. Neither makes it a stagebox: a desk read
+	 * as a box is a wire with no master on it, and we would drive over a live desk.
+	 * Captured blocks: the M-200, the M-300 and the M-5000 send the same ones. */
+	{
+		static const char *JOIN =
+			"cdea04030014000200fe0ff0410a0000121201000600010078f70000000000000000";
+		static const char *MARK =
+			"cdea04030014000200fe0ff0410a000012120000030000007df70000000000000000";
+		static const char *M200 =
+			"cfeaffff010001030d01040040abc9cc03281000000100000000000000000000002f";
+		static const char *S1608_ON_M =
+			"cfeaffff010001030d01040040abc4803b1008010001000000000000000000000067";
+		static const uint8_t D[6]   = { 0x00, 0x40, 0xab, 0xc9, 0xcc, 0x03 };
+		static const uint8_t BOX[6] = { 0x00, 0x40, 0xab, 0xc4, 0x80, 0x3b };
+		uint8_t join[34], mark[34], cfea[34], onm[34], bye[34];
+		static uint8_t f[2048];
+		struct reac_disco_table t;
+		struct reac_disco_sighting s;
+		struct reac_arbitration a;
+		size_t l;
+
+		hex34(JOIN, join); hex34(MARK, mark); hex34(M200, cfea); hex34(S1608_ON_M, onm);
+		memset(bye, 0, sizeof bye);
+		bye[0] = 0xcd; bye[1] = 0xea; bye[2] = 0x01; bye[3] = 0x03; bye[5] = 0x01;
+		bye[33] = 0xfb;                             /* the block sums to 0 */
+
+		/* 1. the grant alone says nothing about who sent it */
+		l = desk_says(f, D, join);
+		CHK(reac_disco_classify(f, l, US, &s) == 0 && s.role == REAC_DISCO_ROLE_UNKNOWN);
+
+		/* 2. heard first, before any announce (we start while a box enrols): the desk's
+		 * next announce still makes it the master of this wire */
+		reac_disco_table_init(&t);
+		CHK(see(&t, f, l, 1000) == 0);
+		l = desk_says(f, D, cfea);
+		CHK(see(&t, f, l, 2000) == 0);
+		CHK(reac_rival_kind_of(entry(&t, D)) == REAC_RIVAL_DESK);
+		reac_arbitrate(&t, US, REAC_M_IDLE, REAC_PACE_FREE_RUN, 3000, &a);
+		CHK(a.state == REAC_SEGMENT_FOREIGN && a.rival == REAC_RIVAL_DESK);
+
+		/* 3. an announced desk enrols a box: it is still the desk */
+		for (int i = 0; i < 6; i++) {
+			l = desk_says(f, D, i & 1 ? mark : join);
+			CHK(see(&t, f, l, 3000 + (uint64_t)i) == 0);
+		}
+		CHK(entry(&t, D)->role == REAC_DISCO_ROLE_MASTER);
+		reac_arbitrate(&t, US, REAC_M_IDLE, REAC_PACE_FREE_RUN, 4000, &a);
+		CHK(a.state == REAC_SEGMENT_FOREIGN && a.rival == REAC_RIVAL_DESK);
+
+		/* 4. an announced desk sends its three unicast frames: still the desk */
+		l = reac_ctrl_build_upstream_filler(f, BOX, D, 2, 8, NULL, 0);
+		CHK(l == 340);
+		for (int i = 0; i < 3; i++)
+			CHK(see(&t, f, l, 5000 + (uint64_t)i) == 0);
+		CHK(entry(&t, D)->role == REAC_DISCO_ROLE_MASTER);
+
+		/* 5. those frames FIRST, then the announce: the announce is what it is */
+		reac_disco_table_init(&t);
+		CHK(see(&t, f, l, 1000) == 0);
+		CHK(entry(&t, D)->role == REAC_DISCO_ROLE_BOX);
+		l = desk_says(f, D, cfea);
+		CHK(see(&t, f, l, 2000) == 0);
+		CHK(entry(&t, D)->role == REAC_DISCO_ROLE_MASTER);
+		CHK(reac_rival_kind_of(entry(&t, D)) == REAC_RIVAL_DESK);
+
+		/* 6. end to end: the hunt that joined a desk does not take its wire back
+		 * because the desk enrolled a box */
+		{
+			struct reac_hunt h;
+			uint64_t now = 1000;
+			reac_hunt_init(&h, US, now);
+			l = desk_says(f, D, cfea);
+			for (int i = 0; i < 200; i++)
+				CHK(reac_hunt_observe(&h, f, l, now += 250000, NULL) >= 0);
+			reac_hunt_step(&h, now);
+			CHK(h.verdict == REAC_HUNT_SLAVE);
+			l = desk_says(f, D, join);
+			for (int i = 0; i < 3; i++)
+				CHK(reac_hunt_observe(&h, f, l, now += 250000, NULL) >= 0);
+			reac_hunt_step(&h, now + REAC_HUNT_WINDOW_NS);
+			CHK(h.verdict == REAC_HUNT_SLAVE);
+		}
+
+		/* CONTROL 1. a box's join is still a box's: unicast, and in its own flood */
+		l = reac_ctrl_build_upstream_filler(f, D, BOX, 1, 16, NULL, 0);
+		memcpy(f + 16, join, 34);
+		CHK(reac_disco_classify(f, l, US, &s) == 0 && s.role == REAC_DISCO_ROLE_BOX);
+		l = reac_ctrl_build_flood_filler(f, BCAST, BOX, 1, 16, NULL, 12);
+		memcpy(f + 16, join, 34);
+		CHK(reac_disco_classify(f, l, US, &s) == 0 && s.role == REAC_DISCO_ROLE_BOX);
+		/* ...and a 40-wide box returns its join to its master, unicast */
+		l = reac_ctrl_build_upstream_filler(f, D, BOX, 1, 40, NULL, 0);
+		memcpy(f + 16, join, 34);
+		CHK(l == REAC_FRAME_BYTES);
+		CHK(reac_disco_classify(f, l, US, &s) == 0 && s.role == REAC_DISCO_ROLE_BOX);
+
+		/* CONTROL 2. a box's BYE, which has the shape of a scene push, still does not
+		 * make a master of it */
+		reac_disco_table_init(&t);
+		l = reac_ctrl_build_upstream_filler(f, D, BOX, 1, 16, NULL, 0);
+		CHK(see(&t, f, l, 1000) == 0);
+		memcpy(f + 16, bye, 34);
+		CHK(reac_disco_classify(f, l, US, &s) == 0 && s.role == REAC_DISCO_ROLE_MASTER);
+		CHK(see(&t, f, l, 2000) == 0);
+		CHK(entry(&t, BOX)->role == REAC_DISCO_ROLE_BOX);
+
+		/* CONTROL 3. a box moved to M announces itself, and is a master that is a box;
+		 * moved back to S, its own return is a box's again */
+		l = reac_ctrl_build_flood_filler(f, BCAST, BOX, 1, 16, NULL, 12);
+		memcpy(f + 16, onm, 34);
+		CHK(see(&t, f, l, 3000) == 0);
+		CHK(entry(&t, BOX)->role == REAC_DISCO_ROLE_MASTER);
+		CHK(reac_rival_kind_of(entry(&t, BOX)) == REAC_RIVAL_BOX);
+		reac_arbitrate(&t, US, REAC_M_IDLE, REAC_PACE_FREE_RUN, 3500, &a);
+		CHK(a.state == REAC_SEGMENT_FOREIGN && a.rival == REAC_RIVAL_BOX);
+		l = reac_ctrl_build_upstream_filler(f, D, BOX, 1, 16, NULL, 0);
+		CHK(see(&t, f, l, 4000) == 0);
+		CHK(entry(&t, BOX)->role == REAC_DISCO_ROLE_BOX);
+
+		/* CONTROL 4. a desk that itself joins a master declares what it is, and that
+		 * takes the desk's announce back */
+		reac_disco_table_init(&t);
+		l = desk_says(f, D, cfea);
+		CHK(see(&t, f, l, 1000) == 0);
+		l = reac_ctrl_build_as(f, reac_box_catalogue_by_token("fr4000"),
+		                       REAC_BOX_BLOCK_CONFIG, US, D, 1, NULL, 0);
+		CHK(l > 0 && see(&t, f, l, 2000) == 0);
+		CHK(entry(&t, D)->role == REAC_DISCO_ROLE_BOX && entry(&t, D)->has_decl);
 	}
 
 	/* ---- the width alone decides nothing: the old rule would have said DESK for

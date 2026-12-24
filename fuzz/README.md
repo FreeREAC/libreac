@@ -32,7 +32,7 @@ libreac/harness-fixes), taken in 1.8.0 with their modification notice, and exten
 
 | Harness | Parsers it feeds | Input |
 | --- | --- | --- |
-| `fuzz_decode` | `reac_frame_inspect`, `reac_decode`, `reac_decode_plain_le` (`src/reac_decode.c`); `reac_upstream_channels`, `reac_upstream_decode` (`src/reac_upstream.c`); the frame helpers of `src/reac.c` | a mode selector (three shipped descriptors, or one built from the next two bytes), then one frame |
+| `fuzz_decode` | `reac_frame_inspect`, `reac_decode` (`src/reac_decode.c`); `reac_upstream_channels`, `reac_upstream_decode` (`src/reac_upstream.c`); the frame helpers of `src/reac.c` | a mode selector (three shipped descriptors, or one built from the next two bytes), then one frame |
 | `fuzz_ctrl` | `reac_ctrl_parse`, `reac_ctrl_identity_reply`, `reac_ctrl_identity_fragment`, `reac_ctrl_headamp_record_verify`, `reac_box_catalogue_match`, the two checksums (`src/reac_ctrlblk.c`); `reac_ctrl_classify_box_frame` (`src/reac_ctrl.c`); `reac_ports_parse`, `reac_ports_unknown` (`src/reac_ports.c`) | our MAC, a flag for the builder round trip, then up to 256 length-prefixed frames, with the identity fragments reassembled across them |
 | `fuzz_identity` | `reac_identity_ingest` and the two formatters (`src/reac_identity.c`); `reac_box_family_of`, `reac_box_name`, `reac_box_catalogue_defect` (`src/reac_box_facts.c`) | up to 64 identity-page replies (address, length, payload), then widths and output capacities |
 | `fuzz_disco` | `reac_disco_classify`, `reac_disco_classify_on_segment`, the announce gate, the table and its JSON (`src/reac_disco.c`); `reac_hunt_observe`, `reac_hunt_step` (`src/reac_hunt.c`) | our MAC, a pin, then up to 512 timed operations: a frame through one of three doors, or an age, serialise and step |
@@ -42,6 +42,9 @@ libreac/harness-fixes), taken in 1.8.0 with their modification notice, and exten
 | `fuzz_grant` | `reac_grant_alloc_fits`, `reac_grant_allocate`, `reac_grant_build_sweep` (`src/reac_grant.c`); the head-amp table and scheduler (`src/reac_headamp_tx.c`) | a base, a width, a sweep buffer size, head-amp cells, a hand-built allocation, a scene replay, and scheduler frames |
 | `fuzz_pcap` | `pcap_source_open`, `pcap_source_next`, `pcap_source_close` (`src/pcap_source.c`) | a record-buffer capacity, then the pcap file itself |
 | `fuzz_qdisc` | `reac_etf_qdisc_state`, `reac_etf_qdisc_stats_read` and the RTM_GETQDISC dump walker under them (`transport/src/reac_etf_qdisc.c`) | up to three reads, each a device index, which calls fail, and the reply chunks the fake kernel hands out, message by message |
+| `fuzz_rx` | the gate and the feed of the receive loop (`transport/src/reac_rx.c`) and the ring behind them (`transport/src/reac_ring.c`) | a stream, a ring size, then frames, peers named by the caller and reads of the ring |
+| `fuzz_ingest` | `reac_pacer_rx_ingest` (`transport/src/reac_pacer.c`), the box classifier (`src/reac_ctrl.c`) and the receive side of the establishment machine it drives (`src/reac_master.c`, `src/reac_master_fsm.c`) | frames, and the slots that pass between them |
+| `fuzz_tap` | `reac_tap_survey_frame` (`transport/src/reac_tap.c`) | whether the tap knows its own MAC, then frames with the time since the one before |
 
 `reac_scene_body.c` holds no parser: it is the 8904-byte body libreac ships. The code that
 indexes into a scene body is the transfer framing in `reac_ctrlblk.c`, so that is what
@@ -62,6 +65,14 @@ rest of the reader's buffer past each reply with error messages it never sent, s
 runs past the bytes read answers an error the harness can see instead of whatever was there.
 The source is unchanged; the three fuzz builds each have an object of it with the renames.
 
+`fuzz_rx`, `fuzz_ingest` and `fuzz_tap` drive the frame readers of libreac-transport and link its
+sources as they are, from an archive of their own in each of the three fuzz builds. `fuzz_rx`
+includes `reac_rx.c` to reach its two static functions, and makes the calls the loop makes on
+each frame in the loop's order; the loop's own counter bookkeeping reads a socket and is not
+driven. `fuzz_ingest` hands frames to a pacer that was never opened and runs the slots between
+them itself. `reac_pacer_rx_ingest` reads the monotonic clock to pace its discovery log; no
+property of `fuzz_ingest` depends on it.
+
 ### What each harness checks
 
 Beyond "no crash, no sanitizer report", each harness states properties of the code it drives.
@@ -71,8 +82,8 @@ The header comment of every harness lists them; in short:
   marker, in both directions; a frame decodes exactly when it is valid and the geometry fits;
   a refused decode leaves its output untouched; decoding and re-encoding through
   `reac_braid_encode` gives back the audio region byte for byte, and every decoded sample is
-  the three bytes the braid map of `reac_braid.h` names, written out in the harness; plain LE is
-  a straight copy, sample by sample; a box return's width is its length's, at a box width only;
+  the three bytes the braid map of `reac_braid.h` names, written out in the harness;
+  a box return's width is its length's, at a box width only;
   `reac_frame_clean_len` only strips the two-byte FCS residue.
 - **ctrl**: `reac_ctrl_parse` reads the addresses and counter where the frame carries them; the
   box classifier answers only for a Roland source that is not us and, FILLER aside, only when the
@@ -114,6 +125,24 @@ The header comment of every harness lists them; in short:
   counters untouched, replies that stop are `-ETIMEDOUT` within 64 reads, and nothing past the
   bytes read is walked; the state is `UNREADABLE` when no reply arrived, `PRESENT` when an `etf`
   was seen anywhere on the device, else `NONE`, with the root qdisc named and cut to the buffer.
+- **rx**: a downstream receiver takes the 1492-byte broadcast, of the peer it was given when it was
+  given one, and nothing else; a return receiver takes a box-width frame from the one source it
+  is locked to, locks on the first unicast return and never on a broadcast, and moves only when
+  the caller names a peer; a frame that passed is counted once, decoded or bad, and one that did
+  not is not counted; a decoded frame adds its twelve samples to the ring, or what there was room
+  for, and a bad one nothing; the samples read back are the frame's, and every row above its
+  width is silent.
+- **ingest**: the cells of the box a master holds never pass 0x2f, whatever a frame declared; a
+  frame from any other source changes neither the state of an established link, nor its box's
+  address, base and width, nor what the box declared, nor the identity page read from it; the
+  head-amp table a master with a box sends from holds the cells set on that box and the ones set
+  for every box, and none that was set on another, after a frame and after the slots between
+  two frames alike.
+- **tap**: a frame is seen exactly when it carries the REAC ethertype, and refused as the host's
+  own exactly when its source is the MAC the tap was given; the stream it is accepted into is its
+  source's; the roster holds at most `REAC_TAP_MAX_STREAMS` streams, one per source, and never
+  loses or moves one; a stream's width is a box width; what a source proved to be it stays, and a
+  new source heard on a unicast frame is a box.
 - **pcap**: only the two classic magics open; a record handed back fits the buffer and equals the
   file's record, its 802.1Q tag stripped exactly when it carried one; the timestamp is the
   header's; a record of 0 bytes is skipped like one larger than the buffer, and the walk ends with
@@ -189,6 +218,9 @@ make fuzz-cov: RED -- harness checks with no mutant record: knock
 | grant | 142 | 99.30% | `reac_grant_build_sweep`: the width re-check after `reac_grant_alloc_fits` has already refused that width |
 | pcap | 80 | 100.00% | |
 | qdisc | 160 | 98.12% | `qdisc_dump`: the `-EIO` for a `recv()` of 0 bytes, which a netlink socket never returns and the fake kernel does not either |
+| rx | 145 | 95.17% | `feed_frame`: the clamps on more than 12 samples or 40 channels, which the decoders never answer; `reac_ring_write`: the clamp on a source wider than the ring; `reac_ring_read_planar`: the silence behind a short read, as the harness reads only what is there; `reac_rx_peer_reset`, `reac_ring_init`: the null MAC, the zero capacity and the allocation that fails |
+| ingest | 446 | 90.58% | `note_transition`: the session callback and the head-amp switch, which the harness leaves unset, the scene armed on a box's accept, which the slots' own completion always precedes, and the grant timeout, which nothing raises; `reac_pacer_rx_ingest`: a heartbeat's delay from the channel map the pacer's own loop sends; `reac_ctrl_classify_box_frame`: our own echo, as the harness's MAC is not a box maker's; the refusals in `reac_master_*`, `rebuild_grant_sweep` and `apply_edge` of arguments their callers never pass |
+| tap | 127 | 96.85% | `reac_tap_survey_set_self`: no survey, and the MAC taken back |
 
 ## The mutant records
 
@@ -260,8 +292,11 @@ above, so `make fuzz-records` proves its seed and its check.
 | pcap | `pcap_source_next` reads a record one byte larger than the buffer | the seed `record-one-byte-over-cap`: the fit property (ASan in `fread` in its builds) |
 | pcap (`pcap-skipped.patch`) | `pcap_source_next` skips a record larger than the buffer without counting it in `skipped_oversized` | the seed `two-oversized`: the count property |
 | qdisc | `qdisc_dump` subtracts the walk offset from the bytes read as `size_t`, so an unpadded last message wraps the remainder and the walk runs on into the buffer | the seed `unpadded-last`: the failure property reads the error the fake kernel planted past the reply |
+| rx | `reac_ring_write` leaves the first row a narrower source vacates as it was | the seed `return-narrows`, the property that every row above a frame's width is silent |
+| ingest | `reac_master_peer_accepts` lets another source's JOIN through in every state, not only while granting | the seed `other-join`, the property that an established link is bound to its box |
+| tap | `stream_for` compares five bytes of the source instead of six | the seed `twelve-sources`, the property that a frame's stream is its source's |
 
-Every one of the eleven is caught by a seed on its first execution. The qdisc one is the bug the
+Every one of the fourteen is caught by a seed on its first execution. The qdisc one is the bug the
 harness found when it arrived in 1.10.0, kept as the mutant. Four of them (decode, identity,
 grant, pcap) used to be found only by fuzzing, in under a second; each now has the seed that
 catches it.
@@ -284,6 +319,11 @@ link a `libreac.a` of their own, compiled from the same sources with the sanitiz
 sanitizer runtimes stay shared, because AddressSanitizer does not support a fully static
 executable; a static riscv64 build for verification links the same harness sources against a
 static `libreac.a` of its own.
+
+`make test` and `make test-transport` run the same harnesses with no clang and no sanitizer: each
+over its corpus and 3000 inputs made from it by a generator with a fixed state
+(`fuzz/made-inputs.c`; `LAWS=<count>` sets another count). The input that breaks a property is left
+in `build/laws/<harness>.input`.
 
 One harness by hand, with its corpus and a scratch directory for what it finds:
 

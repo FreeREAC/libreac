@@ -9,7 +9,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build + unit tests
-        run: make test
+        run: make test SANITIZE=1
       # The transport suite. Its namespace/veth test
       # either measures on this runner or exits 77 and is reported as SKIP: it ends with a
       # verdict either way, and every test in it carries tests/run-test.sh's timeout.
@@ -17,7 +17,7 @@ jobs:
         run: make test-transport
 
   # The same two suites in a Fedora container of each release the RPMs are built for (the shared build-rpm
-  # workflow's 44 and 45): the Ubuntu job above proves the sources, this proves the release's own target, its
+  # workflow's Fedora 45): the Ubuntu job above proves the sources, this proves the release's own target, its
   # compiler and its libc. The container is --privileged because the transport suite mints user and net
   # namespaces and veth pairs, which Docker's default seccomp profile refuses; the runner's kernel modules a
   # namespace may not autoload are loaded on the host first, by name.
@@ -28,7 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        fedora: [44, 45]
+        fedora: [45]
     steps:
       - uses: actions/checkout@v4
       - name: Prepare the host for namespace tests
@@ -64,7 +64,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        fedora: [44, 45]
+        fedora: [45]
     container: fedora:${{ matrix.fedora }}
     steps:
       - name: Install the build tools
@@ -87,6 +87,21 @@ jobs:
           diff -u expected.txt files.txt
           rpm -qp --requires "$rpm" | tee requires.txt
           ! grep -q '^libreac' requires.txt
+      # The soname of both libraries is 1 (spec 2026-12-03-soname-1): what rpm generates every consumer's
+      # requires from, read off the built packages, and the .so.1 links they ship.
+      - name: libreac and libreac-transport provide soname 1 and ship its links
+        run: |
+          set -euo pipefail
+          lib=$(ls ~/rpmbuild/RPMS/*/libreac-[0-9]*.rpm) tr=$(ls ~/rpmbuild/RPMS/*/libreac-transport-[0-9]*.rpm)
+          rpm -qp --provides "$lib" | tee lib-provides.txt
+          grep -qx 'libreac.so.1()(64bit)' lib-provides.txt
+          if grep -E '^libreac\.so\.[0-9]+\.' lib-provides.txt; then echo 'a versioned soname is provided'; exit 1; fi
+          rpm -qp --provides "$tr" | tee tr-provides.txt
+          grep -qx 'libreac-transport.so.1()(64bit)' tr-provides.txt
+          rpm -qp --requires "$tr" | tee tr-requires.txt
+          grep -qx 'libreac.so.1()(64bit)' tr-requires.txt
+          rpm -qlp "$lib" | grep -qx '/usr/lib64/libreac.so.1'
+          rpm -qlp "$tr" | grep -qx '/usr/lib64/libreac-transport.so.1'
 
   fuzz:
     runs-on: ubuntu-latest
@@ -120,3 +135,10 @@ jobs:
           name: fuzz-findings
           path: fuzz/findings/
           if-no-files-found: ignore
+
+  pr-fixes-issue:
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: Open-Mixer/.github/.github/workflows/pr-fixes-issue.yml@openmixer-v1

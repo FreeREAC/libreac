@@ -1,0 +1,12 @@
+Breaks the check of fuzz/fuzz_ingest.c:226 (a frame from another source changes nothing of an established link).
+Caught by the seed input "other-join" of fuzz_ingest.
+
+diff --git a/src/reac_master.c b/src/reac_master.c
+index ae3702b..fb29042 100644
+--- a/src/reac_master.c
++++ b/src/reac_master.c
+@@ -823,3 +823,3 @@ int reac_master_peer_accepts(const struct reac_master *m, const uint8_t src[6],
+ 	 * other door. */
+-	return ev == REAC_M_RX_BOX_JOIN && m->state == REAC_M_GRANTING;
++	return ev == REAC_M_RX_BOX_JOIN;
+ }
