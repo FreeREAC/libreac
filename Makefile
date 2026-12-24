@@ -856,6 +856,8 @@ ENGINE_TESTS := conf pacer_knob rt ring tx box_master_audio rx_dup carrier linkm
                 rx_live_iface master s1608 pacer_clock slave vboxgain courtship box_badge box_identity \
                 box_master_identity mac pace_watch headamp_live role_swap conformance
 ENGINE_TEST_BINS := $(ENGINE_TESTS:%=test_reac_%)
+# The two programs the namespace scripts put on the ends of a veth pair.
+WIRE_PROBES := courtship_probe tap_probe
 LIB_TEST_DEPS := tests/reac_test_facts.h tests/facts/reac_facts.h tests/facts/reac_facts_undef.h \
                  $(wildcard tests/reac_*_golden.inc) tests/upstream_fixtures.inc
 LIB_TEST_CC = $(CC) $(CFLAGS) -D_GNU_SOURCE -Itests -Itests/facts $(INC)
@@ -863,7 +865,7 @@ LIB_TEST_CC = $(CC) $(CFLAGS) -D_GNU_SOURCE -Itests -Itests/facts $(INC)
 $(LIB_TEST_BINS) test_reac_hunt_captures: %: tests/%.c $(LIB_TEST_DEPS) libreac.a
 	$(LIB_TEST_CC) $< libreac.a -lm -o $@
 
-$(ENGINE_TEST_BINS): %: tests/%.c $(LIB_TEST_DEPS) libreac-transport.a libreac.a
+$(ENGINE_TEST_BINS) $(WIRE_PROBES): %: tests/%.c $(LIB_TEST_DEPS) libreac-transport.a libreac.a
 	$(LIB_TEST_CC) $< libreac-transport.a libreac.a -lm -lpthread -o $@
 
 .PHONY: test-lib test-engines hunt-captures
@@ -875,8 +877,15 @@ test-lib: $(LIB_TEST_BINS)
 	REACPW_GRANT_DWELL_MS=5000 REACPW_GRANT_ON_DECLARE=0 $(RUN_TEST) ./test_reac_grant_dwell
 
 test-transport: test-engines
-test-engines: $(ENGINE_TEST_BINS)
+test-engines: $(ENGINE_TEST_BINS) $(WIRE_PROBES)
 	@for t in $(ENGINE_TESTS); do $(RUN_TEST) ./test_reac_$$t || exit 1; done
+	# THREE OF THEM ON A REAL WIRE, in a user and network namespace of their own: the link watch
+	# sees a real carrier change; a slave that is never granted leaves the wire, read at the far
+	# end of a veth; a tap transmits nothing, with that slave as its control. Each exits 77
+	# (SKIP) where the namespace, iproute2 or the dummy and veth drivers are missing.
+	$(RUN_TEST) tests/link-edge-observed.sh ./test_reac_linkmon
+	$(RUN_TEST) tests/courtship-backs-off.sh ./courtship_probe
+	$(RUN_TEST) tests/tap-sends-nothing.sh ./courtship_probe ./tap_probe
 
 # The one of them that replays the capture corpus (not in this repo): it exits 77 (SKIP)
 # without it, so like `make corpus` it is dev-only.
@@ -913,7 +922,7 @@ peer-replay-selftest:
 clean:
 	rm -f $(OBJS) $(OBJS:.o=.d) libreac.a test_segment_refusal test_reac test_capture test_braid test_upstream test_encode test_braid_width test_decode test_ports test_grant_width test_headamp_replay test_box_0832 test_ctrl test_link test_facts test_identity test_box_facts test_master_carriers test_master_capture test_wire_invariants test_reac_knock test_reac_tapwait test_reac_etf test_reac_etf_qdisc test_reac_etf_hwstamp test_sniffer_binds_first test_cfg test_boxreg test_box_width test_desk_or_box test_rx_ppm test_hold test_hunt_one_frame test_rate_detect test_clock test_identity_cksum test_code etf_probe topo_bind_probe corpus_check $(WIRE_TOOLS)
 	rm -f $(TRANSPORT_OBJS) $(TRANSPORT_OBJS:.o=.d) libreac-transport.a test_tap test_slave_audio_in_every_frame test_slave_identity_reply test_rx_twin test_rx_spoof test_peer_binding test_headamp_per_box test_topo_hears_vlans test_etf_qdisc_stats test_etf_qdisc_offload test_ifscan_physical test_rx_ppm_seq test_pacer_clock_ppm
-	rm -f $(LIB_TEST_BINS) $(ENGINE_TEST_BINS) test_reac_hunt_captures
+	rm -f $(LIB_TEST_BINS) $(ENGINE_TEST_BINS) $(WIRE_PROBES) test_reac_hunt_captures
 	rm -rf $(BUILD_DIR) transport/*.o transport/*.d
 
 .PHONY: all test test-transport conformance corpus wire-tools clean transport \
