@@ -166,7 +166,7 @@ else
 endif
 endif
 
-test: tests/test_segment_refusal.c tests/test_rx_ppm.c transport/src/reac_rx_ppm.h tests/test_reac_knock.c tests/test_reac_tapwait.c tests/test_reac_etf.c tests/test_reac_etf_qdisc.c tests/test_reac_etf_hwstamp.c transport/src/reac_etf_hwstamp.c transport/src/reac_etf_hwstamp.h transport/src/reac_etf.c transport/src/reac_etf.h transport/src/reac_etf_qdisc.c include/reac/transport/reac_etf_qdisc.h tests/test_master_capture.c tests/test_master_carriers.c tests/test_link.c tests/test_reac.c tests/test_capture.c tests/test_braid.c tests/test_upstream.c tests/test_encode.c tests/test_braid_width.c tests/test_decode.c tests/test_ports.c tests/test_grant_width.c tests/test_headamp_replay.c tests/test_box_table.c tests/test_box_0832.c tests/box_0832_fixtures.inc tests/test_ctrl.c tests/test_facts.c tests/test_identity.c tests/test_box_facts.c tests/test_no_getenv_conformance.c tests/test_wire_invariants.c tests/wire-invariants.inc tests/test_sniffer_binds_first.c tests/test_code.c tests/conformance-python-soname.sh tests/conformance-soname.sh tests/conformance-no-compat.sh python/libreac/__init__.py libreac.a $(FACTS_ASSERT_H)
+test: tests/test_segment_refusal.c tests/test_rx_ppm.c transport/src/reac_rx_ppm.h tests/test_reac_knock.c tests/test_reac_tapwait.c tests/test_reac_etf.c tests/test_reac_etf_qdisc.c tests/test_reac_etf_hwstamp.c transport/src/reac_etf_hwstamp.c transport/src/reac_etf_hwstamp.h transport/src/reac_etf.c transport/src/reac_etf.h transport/src/reac_etf_qdisc.c include/reac/transport/reac_etf_qdisc.h tests/test_master_capture.c tests/test_master_carriers.c tests/test_link.c tests/test_reac.c tests/test_capture.c tests/test_braid.c tests/test_upstream.c tests/test_encode.c tests/test_braid_width.c tests/test_decode.c tests/test_ports.c tests/test_grant_width.c tests/test_headamp_replay.c tests/test_box_table.c tests/test_box_0832.c tests/box_0832_fixtures.inc tests/test_ctrl.c tests/test_facts.c tests/test_identity.c tests/test_box_facts.c tests/test_no_getenv_conformance.c tests/test_wire_invariants.c tests/wire-invariants.inc tests/test_sniffer_binds_first.c tests/test_code.c tests/conformance-python-soname.sh tests/python-binding.sh python/test_libreac.py tests/conformance-soname.sh tests/conformance-no-compat.sh python/libreac/__init__.py libreac.a $(FACTS_ASSERT_H)
 	@mkdir -p $(BUILD_DIR); rm -f $(SKIP_LOG)
 	# A BOX HEARD AND NOT YET JOINED IS NO REFUSAL: our push wakes it (§6 Q4, measured 2026-12-03).
 	$(CC) $(CFLAGS) $(INC) tests/test_segment_refusal.c libreac.a -lm -o test_segment_refusal
@@ -353,6 +353,9 @@ test: tests/test_segment_refusal.c tests/test_rx_ppm.c transport/src/reac_rx_ppm
 	# versioned shared object and the libreac.so.<ABI> link present, so an old
 	# literal soname cannot pass through a system development link.
 	$(RUN_TEST) tests/conformance-python-soname.sh
+	# THE BINDING'S OWN TESTS. The arm that asks the grammar needs reac-protocol's generated
+	# parser; without it the run ends as a SKIP, and a job of the CI makes sure it had it.
+	REAC_PROTOCOL="$(REAC_PROTOCOL)" $(RUN_TEST) tests/python-binding.sh
 	$(RUN_TEST) tools/ops-slugs.sh --self-test
 	# THE PEER-BINDING COMPARISON REFUSES WHAT NOTHING EXPLAINS (no captures needed; the
 	# whole-corpus run is `make peer-replay`).

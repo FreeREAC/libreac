@@ -19,8 +19,15 @@ jobs:
           git -C ../reac-protocol fetch -q --depth 1 https://github.com/FreeREAC/reac-protocol.git "$REAC_PROTOCOL_REF"
           git -C ../reac-protocol checkout -q FETCH_HEAD
           python3 -c 'import yaml' || { sudo apt-get update -q && sudo apt-get install -y -q python3-yaml; }
+      # For the Python binding's own tests: the grammar is the second reader of every frame the library builds.
+      - name: Generate the grammar's Python parser
+        run: |
+          sudo python3 -m pip install -q --break-system-packages kaitaistruct==0.11
+          tools/ci-grammar-parser.sh ../reac-protocol
       - name: Build + unit tests, with the facts drift gate
         run: make test SANITIZE=1 REAC_REQUIRE_FACTS_GATE=1
+      - name: The grammar was asked
+        run: "! grep -x tests/python-binding.sh build/skipped.txt"
       # The transport suite. Its namespace/veth test
       # either measures on this runner or exits 77 and is reported as SKIP: it ends with a
       # verdict either way, and every test in it carries tests/run-test.sh's timeout.
@@ -63,9 +70,10 @@ jobs:
             echo "fedora $(rpm -E %fedora), gcc $(gcc -dumpfullversion)"
             make test
             make test-transport
-            # This job is here for the namespace tests: one that skipped did not run. The two allowed ones need
-            # what this job has not: the ops checkout, and the shared objects the tests-package job builds.
-            if grep -vx -e tools/ops-slugs.sh -e tests/conformance-soname.sh build/skipped.txt; then
+            # This job is here for the namespace tests: one that skipped did not run. The three allowed ones need
+            # what this job has not: the ops checkout, the shared objects the tests-package job builds, and the
+            # grammar the job above generates.
+            if grep -vx -e tools/ops-slugs.sh -e tests/conformance-soname.sh -e tests/python-binding.sh build/skipped.txt; then
               echo "the tests above did not run"; exit 1
             fi
           '
