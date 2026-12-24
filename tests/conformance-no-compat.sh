@@ -33,9 +33,10 @@ SRCS="include src transport python tools fuzz tests packaging openwrt debian Mak
 # in <what> <pattern>: files outside this script that match
 # The history of a release (debian/changelog, the spec's %changelog, the version history comment in
 # reac.h) names what it removed; that is not the thing coming back.
+# tests/facts/ is generated from reac-protocol and speaks the protocol's own field names.
 hits() {
 	grep -rnE --exclude=conformance-no-compat.sh --exclude=changelog -- "$1" $SRCS 2>/dev/null |
-		grep -vE '^include/reac/reac\.h:[0-9]+: \*|^packaging/libreac\.spec:[0-9]+:(- |  )'
+		grep -vE '^tests/facts/|^include/reac/reac\.h:[0-9]+: \*|^packaging/libreac\.spec:[0-9]+:(- |  )'
 }
 
 # 1

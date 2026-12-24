@@ -1,5 +1,8 @@
 name: ci
 on: [push, pull_request]
+env:
+  # The commit of reac-protocol whose facts the committed headers are compared with.
+  REAC_PROTOCOL_REF: 0b38f0a37e3e76d99b0257b9d8effb57f9a464b5
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -8,8 +11,16 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - name: Build + unit tests
-        run: make test SANITIZE=1
+      # Beside the tree, where the Makefile looks for it. Without it the drift gate compares nothing.
+      - name: Fetch reac-protocol
+        run: |
+          set -eux
+          git init -q ../reac-protocol
+          git -C ../reac-protocol fetch -q --depth 1 https://github.com/FreeREAC/reac-protocol.git "$REAC_PROTOCOL_REF"
+          git -C ../reac-protocol checkout -q FETCH_HEAD
+          python3 -c 'import yaml' || { sudo apt-get update -q && sudo apt-get install -y -q python3-yaml; }
+      - name: Build + unit tests, with the facts drift gate
+        run: make test SANITIZE=1 REAC_REQUIRE_FACTS_GATE=1
       # The transport suite. Its namespace/veth test
       # either measures on this runner or exits 77 and is reported as SKIP: it ends with a
       # verdict either way, and every test in it carries tests/run-test.sh's timeout.
@@ -52,6 +63,11 @@ jobs:
             echo "fedora $(rpm -E %fedora), gcc $(gcc -dumpfullversion)"
             make test
             make test-transport
+            # This job is here for the namespace tests: one that skipped did not run. The two allowed ones need
+            # what this job has not: the ops checkout, and the shared objects the tests-package job builds.
+            if grep -vx -e tools/ops-slugs.sh -e tests/conformance-soname.sh build/skipped.txt; then
+              echo "the tests above did not run"; exit 1
+            fi
           '
 
   # The package that carries fake_box for the programs that test against it (reac-pw): built the way the release
@@ -135,6 +151,18 @@ jobs:
           name: fuzz-findings
           path: fuzz/findings/
           if-no-files-found: ignore
+
+  # A mutant record names a line of the source, and that line moves with an edit; a seed is what the generator
+  # writes. Both go stale without a red test, so both are checked. A job of its own: the fuzz job is the longest.
+  fuzz-records:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Hold the seed corpus to its generator
+        run: make fuzz-corpus-check
+      - name: Hold every mutant record
+        run: make fuzz-records
 
   pr-fixes-issue:
     if: github.event_name == 'pull_request'
