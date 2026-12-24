@@ -21,7 +21,8 @@
 #   ARM 6  libreac-transport refuses the reac-pw built before struct reac_pacer grew, which it would
 #          write past the end of: the spec's Conflicts and debian/control's Breaks name one version;
 #   ARM 7  libreac refuses the reac-pw built before reac_downstream_build and reac_decode took the
-#          size of the caller's buffer, in the same two places.
+#          size of the caller's buffer, in the same two places;
+#   ARM 8  libreac refuses the reac-aes67 built before that too, in the same two places.
 # What the linker wrote is read by tests/conformance-soname.sh.
 # It walks files, not `git ls-files`, so it also runs from the source tarball (%check). It carries a
 # planted good/bad pair, so it cannot pass (or fail) vacuously.
@@ -58,6 +59,8 @@ check() {
 
 	lib_con=$(sed -n '1,/^%description$/{s/^Conflicts: *reac-pw < \([0-9.]*\)$/\1/p}' "$spec")
 	lib_brk=$(sed -n '/^Package: libreac[0-9]/,/^$/{s/^Breaks:.*[ ,]reac-pw (<< \([0-9.]*\)).*/\1/p}' "$t/debian/control")
+	aes_con=$(sed -n '1,/^%description$/{s/^Conflicts: *reac-aes67 < \([0-9.]*\)$/\1/p}' "$spec")
+	aes_brk=$(sed -n '/^Package: libreac[0-9]/,/^$/{s/^Breaks:.*[ ,]reac-aes67 (<< \([0-9.]*\)).*/\1/p}' "$t/debian/control")
 
 	[ "$spec_ver" = "$ver" ] || { echo "  ARM 1: the spec says Version $spec_ver, reac.h says $ver"; bad=1; }
 	[ "$deb_ver" = "$ver" ] || { echo "  ARM 1: debian/changelog says $deb_ver, reac.h says $ver"; bad=1; }
@@ -85,6 +88,8 @@ check() {
 		{ echo "  ARM 6: the spec's libreac-transport conflicts with reac-pw < '${tr_con:-nothing}', debian/control's breaks reac-pw (<< '${tr_brk:-nothing}')"; bad=1; }
 	[ -n "$lib_con" ] && [ "$lib_con" = "$lib_brk" ] ||
 		{ echo "  ARM 7: the spec's libreac conflicts with reac-pw < '${lib_con:-nothing}', debian/control's breaks reac-pw (<< '${lib_brk:-nothing}')"; bad=1; }
+	[ -n "$aes_con" ] && [ "$aes_con" = "$aes_brk" ] ||
+		{ echo "  ARM 8: the spec's libreac conflicts with reac-aes67 < '${aes_con:-nothing}', debian/control's breaks reac-aes67 (<< '${aes_brk:-nothing}')"; bad=1; }
 	return $bad
 }
 
@@ -107,7 +112,7 @@ plant() { # <name>: a copy of the files the arms read
 }
 plant good
 plant bad
-sed -i 's/^Version: .*/Version:        0.0.1/; s/^%global sover .*/%global sover 7/; s/-soname,libreac\.so\.%{sover}/-soname,libreac.so.%{version}/; s/-soname,libreac-transport\.so\.%{sover}/-soname,libreac-transport.so.%{version}/; /^Requires: *%{name}%{?_isa} = %{version}-%{release}$/d; /^Conflicts: *reac-pw /d' "$P/bad/packaging/libreac.spec"
+sed -i 's/^Version: .*/Version:        0.0.1/; s/^%global sover .*/%global sover 7/; s/-soname,libreac\.so\.%{sover}/-soname,libreac.so.%{version}/; s/-soname,libreac-transport\.so\.%{sover}/-soname,libreac-transport.so.%{version}/; /^Requires: *%{name}%{?_isa} = %{version}-%{release}$/d; /^Conflicts: *reac-/d' "$P/bad/packaging/libreac.spec"
 sed -i 's/^Package: libreac[0-9.]*$/Package: libreac1.12.2/; s/^Package: libreac-transport[0-9.]*$/Package: libreac-transport1.12.2/; s/^Depends: libreac[0-9]* (= ${binary:Version}), ${shlibs/Depends: ${shlibs/' "$P/bad/debian/control"
 sed -i 's/-soname,libreac\.so\.$(SOVERSION)/-soname,libreac.so.$(VERSION)/; s/-soname,libreac-transport\.so\.$(SOVERSION)/-soname,libreac-transport.so.1/' "$P/bad/debian/rules"
 sed -i 's/\(^Build-Depends:.*\)python3/\1python3-missing/' "$P/bad/debian/control"
@@ -135,7 +140,7 @@ out=$(check "$P/bad")
 if [ $? -eq 0 ]; then
 	echo "NOT A RESULT: the planted drifted tree was accepted"; exit 2
 fi
-for arm in 1 2 3 4 5 6 7; do
+for arm in 1 2 3 4 5 6 7 8; do
 	echo "$out" | grep -q "ARM $arm" || { echo "NOT A RESULT: the planted tree did not trip ARM $arm"; exit 2; }
 done
 
