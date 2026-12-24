@@ -270,7 +270,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 				ns = reac_upstream_decode(exact, clean, s24);
 			} else {
 				nch = mode->n_channels > WIDTH_MAX ? WIDTH_MAX : mode->n_channels;
-				ns = reac_decode(exact, clean, mode, s24);
+				ns = reac_decode(exact, clean, mode, s24, sizeof s24);
 			}
 			/* The feed decoded it, so the decoder does.
 			 * mutant: transport/src/reac_rx.c:94 `ns < 0` -> `ns < 0 && (ns = 12) < 0`

@@ -90,7 +90,9 @@ static int desk_headamp_only_once(struct reac_hunt *h, const uint8_t src[6], uin
 /* A DESK SPEAKING: a head-amp record, and the cfea every desk broadcasts once a second
  * with 0x28 in its total_slots (libreac's own generator, from this MAC, on the 1492 B
  * downstream). A desk is a desk because it says 40 slots in a 40-wide broadcast (ruling
- * 2026-10-07), not because it sent a master-only record. */
+ * 2026-10-07), not because it sent a master-only record.
+ * PRE:  `h` is a hunt; `now` is not before its last frame.
+ * POST: 1 when one of the two records was a new peer, 0 when none was, below 0 on a refusal. */
 static int desk_headamp_once(struct reac_hunt *h, const uint8_t src[6], uint64_t now)
 {
 	int r = desk_headamp_only_once(h, src, now);
@@ -100,10 +102,10 @@ static int desk_headamp_once(struct reac_hunt *h, const uint8_t src[6], uint64_t
 	reac_master_init(&m, src, NULL, REAC_PKT_RATE_96K);
 	uint8_t f[2048];
 	float *none[1] = { NULL };
-	size_t n = (size_t)reac_downstream_build(f, none, 0, REAC_SAMPLES_PER_PKT, 7, src);
-	if (n == 0 || reac_master_stamp(&m, f, REAC_M_EMIT_ANNOUNCE, 0) != 0)
+	int n = reac_downstream_build(f, sizeof f, none, 0, REAC_SAMPLES_PER_PKT, 7, src);
+	if (n != REAC_FRAME_BYTES || reac_master_stamp(&m, f, REAC_M_EMIT_ANNOUNCE, 0) != 0)
 		return -2;
-	int c = reac_hunt_observe(h, f, n, now, NULL);
+	int c = reac_hunt_observe(h, f, (size_t)n, now, NULL);
 	return c < 0 ? c : (r || c);
 }
 
