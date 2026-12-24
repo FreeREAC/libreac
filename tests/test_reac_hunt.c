@@ -290,9 +290,9 @@ int main(void)
 	/* ---- E. A STAGEBOX MASTERS AN UNPINNED WIRE: WE JOIN IT (operator, 2026-09-09).
 	 * This file used to assert the opposite, and the opposite is what the rig proved
 	 * wrong: an S-0808 on M was refused, nothing was served, and the segment vanished
-	 * from the console. A clock is a clock whichever end of the pairing is sending it,
-	 * so the wire is obeyed — and the width it announces is carried out of the verdict,
-	 * because the segment's nodes are sized from it. */
+	 * from the console. The box sets the pace of this one wire and we send at it; it
+	 * never sets the console's clock. The width it announces is carried out of the
+	 * verdict, because the segment's nodes are sized from it. */
 	reac_hunt_init(&h, OURS, t0);
 	CHK(box_on_m(&h, t0) == 1);
 	CHK(reac_hunt_step(&h, t0 + SEC / 10) == 1);

@@ -170,8 +170,8 @@ int main(void)
 	/* (c) A BOX IN M MASTERS — reac-captures ba9b5aa, "box on M slice". The S-1608's
 	 * REAC Mode switch is on M: it broadcasts a master downstream at its OWN 16-channel
 	 * width and announces itself with cfea, while the M-200 beside it is the slave.
-	 * UNPINNED, we join it: a clock is a clock whichever end sends it, and the width it
-	 * announces is what the segment is then sized from. */
+	 * UNPINNED, we join it: the box sets the pace of that wire, never the console's clock,
+	 * and the width it announces is what the segment is then sized from. */
 	if (replay(box_on_m, -1, &r) != 0) {
 		fprintf(stderr, "skipping: %s missing\n", box_on_m);
 		return 77;
