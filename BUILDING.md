@@ -34,8 +34,9 @@ make wire-tools
 ```
 
 or name one target (`make corpus_check`, `make headamp_trace`, ...). `make corpus` decodes the
-FreeREAC capture corpus and diffs it against `tests/corpus-baseline.txt`; the corpus is private,
-so this target is for maintainers who have it.
+FreeREAC capture corpus and diffs it against `tests/corpus-baseline.txt`, and `make hunt-captures`
+replays it through the hunt; the corpus is private, so these targets are for maintainers who have
+it.
 
 ## Fuzzing
 
