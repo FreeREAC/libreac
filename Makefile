@@ -166,7 +166,7 @@ else
 endif
 endif
 
-test: tests/test_segment_refusal.c tests/test_rx_ppm.c transport/src/reac_rx_ppm.h tests/test_reac_knock.c tests/test_reac_tapwait.c tests/test_reac_etf.c tests/test_reac_etf_qdisc.c tests/test_reac_etf_hwstamp.c transport/src/reac_etf_hwstamp.c transport/src/reac_etf_hwstamp.h transport/src/reac_etf.c transport/src/reac_etf.h transport/src/reac_etf_qdisc.c include/reac/transport/reac_etf_qdisc.h tests/test_master_capture.c tests/test_master_carriers.c tests/test_link.c tests/test_reac.c tests/test_capture.c tests/test_braid.c tests/test_upstream.c tests/test_encode.c tests/test_braid_width.c tests/test_decode.c tests/test_ports.c tests/test_grant_width.c tests/test_headamp_replay.c tests/test_box_table.c tests/test_box_0832.c tests/box_0832_fixtures.inc tests/test_ctrl.c tests/test_facts.c tests/test_identity.c tests/test_box_facts.c tests/test_no_getenv_conformance.c tests/test_wire_invariants.c tests/wire-invariants.inc tests/test_sniffer_binds_first.c tests/test_code.c tests/conformance-python-soname.sh tests/python-binding.sh python/test_libreac.py tests/conformance-soname.sh tests/conformance-no-compat.sh python/libreac/__init__.py libreac.a $(FACTS_ASSERT_H)
+test: tests/test_segment_refusal.c tests/test_rx_ppm.c transport/src/reac_rx_ppm.h tests/test_reac_knock.c tests/test_reac_tapwait.c tests/test_reac_etf.c tests/test_reac_etf_qdisc.c tests/test_reac_etf_hwstamp.c transport/src/reac_etf_hwstamp.c transport/src/reac_etf_hwstamp.h transport/src/reac_etf.c transport/src/reac_etf.h transport/src/reac_etf_qdisc.c include/reac/transport/reac_etf_qdisc.h tests/test_master_capture.c tests/test_master_carriers.c tests/test_link.c tests/test_reac.c tests/test_capture.c tests/test_braid.c tests/test_upstream.c tests/test_encode.c tests/test_capacity.c tests/test_braid_width.c tests/test_decode.c tests/test_ports.c tests/test_grant_width.c tests/test_headamp_replay.c tests/test_box_table.c tests/test_box_0832.c tests/box_0832_fixtures.inc tests/test_ctrl.c tests/test_facts.c tests/test_identity.c tests/test_box_facts.c tests/test_no_getenv_conformance.c tests/test_wire_invariants.c tests/wire-invariants.inc tests/test_sniffer_binds_first.c tests/test_code.c tests/conformance-python-soname.sh tests/python-binding.sh python/test_libreac.py tests/conformance-soname.sh tests/conformance-no-compat.sh python/libreac/__init__.py libreac.a $(FACTS_ASSERT_H)
 	@mkdir -p $(BUILD_DIR); rm -f $(SKIP_LOG)
 	# A BOX HEARD AND NOT YET JOINED IS NO REFUSAL: our push wakes it (§6 Q4, measured 2026-12-03).
 	$(CC) $(CFLAGS) $(INC) tests/test_segment_refusal.c libreac.a -lm -o test_segment_refusal
@@ -196,6 +196,9 @@ test: tests/test_segment_refusal.c tests/test_rx_ppm.c transport/src/reac_rx_ppm
 	# and that every byte is untouched. CI's Ubuntu job sets SANITIZE=1.
 	$(CC) $(CFLAGS) -g $(if $(SANITIZE),-fsanitize=address$(,)undefined -fno-sanitize-recover=undefined) $(INC) tests/test_braid_width.c src/reac_encode.c -lm -o test_braid_width
 	$(RUN_TEST) ./test_braid_width
+	# THE CALLER'S BUFFER CAPACITY IS CHECKED: a short out is refused, nothing written.
+	$(CC) $(CFLAGS) $(INC) tests/test_capacity.c libreac.a -lm -o test_capacity
+	$(RUN_TEST) ./test_capacity
 	$(CC) $(CFLAGS) $(INC) tests/test_decode.c libreac.a -lm -o test_decode
 	$(RUN_TEST) ./test_decode
 	$(CC) $(CFLAGS) $(INC) tests/test_ports.c libreac.a -lm -o test_ports
@@ -477,7 +480,7 @@ transport: libreac-transport.a
 # 802.1Q tag). Absent, the test prints CORPUS ARM NOT RUN rather than passing quietly.
 REAC_TAP_CAPTURE ?=
 
-test-transport: tests/test_slave_audio_in_every_frame.c tests/test_pacer_clock_step.c tests/test_slave_identity_reply.c tests/slave_identity_golden.inc tests/test_frame_ring_init.c tests/test_tap.c tests/test_rx_twin.c tests/test_rx_spoof.c tests/test_peer_binding.c tests/test_headamp_per_box.c tests/test_topo_hears_vlans.c tests/test_etf_qdisc_stats.c tests/test_etf_qdisc_offload.c tests/test_ifscan_physical.c tests/test_rx_ppm_seq.c tests/test_pacer_clock_ppm.c tests/netns_veth.h libreac-transport.a libreac.a
+test-transport: tests/test_ring_door.c tests/test_slave_audio_in_every_frame.c tests/test_pacer_clock_step.c tests/test_slave_identity_reply.c tests/slave_identity_golden.inc tests/test_frame_ring_init.c tests/test_tap.c tests/test_rx_twin.c tests/test_rx_spoof.c tests/test_peer_binding.c tests/test_headamp_per_box.c tests/test_topo_hears_vlans.c tests/test_etf_qdisc_stats.c tests/test_etf_qdisc_offload.c tests/test_ifscan_physical.c tests/test_rx_ppm_seq.c tests/test_pacer_clock_ppm.c tests/netns_veth.h libreac-transport.a libreac.a
 	# THE SLAVE ANSWERS THE DESK'S IDENTITY POLL INSIDE THE BOX'S OWN BOUND (W5 on OHRCA).
 	# Replayed from an M-5000 courting our slave and the same desk courting a real S-1608:
 	# every identity RQ1 the box holds an answer for is answered within the real box's
@@ -493,6 +496,10 @@ test-transport: tests/test_slave_audio_in_every_frame.c tests/test_pacer_clock_s
 	# THE FRAME RING REFUSES A REQUEST IT CANNOT HOLD (a rounding overflow was a 0-slot ring).
 	$(CC) $(CFLAGS) -D_GNU_SOURCE $(INC) tests/test_frame_ring_init.c libreac-transport.a libreac.a -lm -lpthread -o test_frame_ring_init
 	$(RUN_TEST) ./test_frame_ring_init
+	# THE RING'S DOOR: a NULL planar / dst / plane is refused and counted, never dereferenced
+	# on the RT thread; the SPSC discipline is checked (see tests/test_ring_door.c).
+	$(CC) $(CFLAGS) -D_GNU_SOURCE -DREAC_RING_CHECK_SPSC $(INC) tests/test_ring_door.c transport/src/reac_ring.c -lpthread -o test_ring_door
+	$(RUN_TEST) ./test_ring_door
 	$(CC) $(CFLAGS) -Itests $(INC) tests/test_tap.c libreac-transport.a libreac.a -lm -lpthread -o test_tap
 	$(RUN_TEST) ./test_tap $(REAC_TAP_CAPTURE)
 	$(RUN_TEST) tools/conformance-tap-silent.sh

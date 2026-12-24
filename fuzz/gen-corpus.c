@@ -200,11 +200,11 @@ static void program_planes(float *planar[REAC_MAX_CHANNELS])
 }
 
 /* A downstream frame whose 480 samples are all distinct. */
-static size_t program_frame(uint8_t *out, uint16_t counter)
+static size_t program_frame(uint8_t *out, size_t out_cap, uint16_t counter)
 {
 	float *planar[REAC_MAX_CHANNELS];
 	program_planes(planar);
-	return (size_t)reac_downstream_build(out, planar, REAC_MAX_CHANNELS,
+	return (size_t)reac_downstream_build(out, out_cap, planar, REAC_MAX_CHANNELS,
 	                                     REAC_SAMPLES_PER_PKT, counter, DESK);
 }
 
@@ -315,7 +315,7 @@ static void gen_decode(void)
 	char name[96];
 	for (size_t m = 0; m < sizeof MODES / sizeof MODES[0]; m++) {
 		put8(&s, MODES[m].sel); put8(&s, MODES[m].nch); put8(&s, MODES[m].ns);
-		put(&s, g_frame, program_frame(g_frame, (uint16_t)(0x1000 + m)));
+		put(&s, g_frame, program_frame(g_frame, sizeof g_frame, (uint16_t)(0x1000 + m)));
 		snprintf(name, sizeof name, "downstream-program-%s", MODES[m].name);
 		emit("decode", name, &s);
 	}
@@ -324,7 +324,7 @@ static void gen_decode(void)
 	static const unsigned WIDE[] = { 39, 42 };
 	for (size_t i = 0; i < sizeof WIDE / sizeof WIDE[0]; i++) {
 		put8(&s, 3); put8(&s, WIDE[i]); put8(&s, 12);
-		put(&s, g_frame, program_frame(g_frame, 0x1006));
+		put(&s, g_frame, program_frame(g_frame, sizeof g_frame, 0x1006));
 		snprintf(name, sizeof name, "downstream-program-custom-%ux12", WIDE[i]);
 		emit("decode", name, &s);
 	}
@@ -332,14 +332,14 @@ static void gen_decode(void)
 	 * and the braid encoder refuses (past REAC_BOX_MAX_CHANNELS): the refusal
 	 * branch of the round trip, where a legal width must never land */
 	put8(&s, 3); put8(&s, 42); put8(&s, 8);
-	put(&s, g_frame, program_frame(g_frame, 0x1006));
+	put(&s, g_frame, program_frame(g_frame, sizeof g_frame, 0x1006));
 	emit("decode", "downstream-program-custom-42x8", &s);
 	/* the plain silent downstream and its FCS-residue twin */
 	put8(&s, 1); put8(&s, 0); put8(&s, 0);
-	put(&s, g_frame, (size_t)reac_downstream_build(g_frame, NULL, 0, 0, 7, DESK));
+	put(&s, g_frame, (size_t)reac_downstream_build(g_frame, sizeof g_frame, NULL, 0, 0, 7, DESK));
 	emit("decode", "downstream-silent", &s);
 	put8(&s, 1); put8(&s, 0); put8(&s, 0);
-	put(&s, g_frame, (size_t)reac_downstream_build(g_frame, NULL, 0, 0, 7, DESK));
+	put(&s, g_frame, (size_t)reac_downstream_build(g_frame, sizeof g_frame, NULL, 0, 0, 7, DESK));
 	put8(&s, 0x12); put8(&s, 0x34);
 	emit("decode", "downstream-fcs-residue", &s);
 
@@ -365,7 +365,7 @@ static void gen_decode(void)
 		{ "ethertype", 13, 0x18 }, { "end-marker", (size_t)-1, 0xeb },
 	};
 	for (size_t i = 0; i < 2; i++) {
-		size_t n = program_frame(g_frame, 3);
+		size_t n = program_frame(g_frame, sizeof g_frame, 3);
 		g_frame[BREAK[i].at == (size_t)-1 ? n - 1 : BREAK[i].at] = BREAK[i].v;
 		put8(&s, 1); put8(&s, 0); put8(&s, 0);
 		put(&s, g_frame, n);
@@ -1222,7 +1222,7 @@ static void gen_pcap(void)
 	/* a snaplen capture, a record bigger than the buffer, then a cut record */
 	put8(&s, 44);   /* cap 352: room for an 8-wide return, not for a downstream */
 	pcap_header(&s);
-	size_t n = program_frame(g_frame, 1);
+	size_t n = program_frame(g_frame, sizeof g_frame, 1);
 	pcap_record(&s, 1, 2, g_frame, 64, n);
 	pcap_record(&s, 1, 3, g_frame, n, n);
 	n = fixture_frame(g_frame, &FIXTURES[8], 9);
@@ -1711,8 +1711,8 @@ static void gen_rx(void)
 	/* a desk's downstream, the same with the two bytes a mirror port leaves after it, and
 	 * a 40-wide return a box unicasts, which is as long as the downstream and is not it */
 	rx_seed(&s, RX_DOWNSTREAM, 32);
-	rx_frame(&s, ROP_FRAME | ROP_BCAST, program_frame(g_frame, 1));
-	n = program_frame(g_frame, 2);
+	rx_frame(&s, ROP_FRAME | ROP_BCAST, program_frame(g_frame, sizeof g_frame, 1));
+	n = program_frame(g_frame, sizeof g_frame, 2);
 	g_frame[n] = 0x12;
 	g_frame[n + 1] = 0x34;
 	rx_frame(&s, ROP_FRAME | ROP_BCAST | ROP_DRAIN, n + 2);
@@ -1724,12 +1724,12 @@ static void gen_rx(void)
 	emit("rx", "downstream-short", &s);
 	/* two desks on the wire and a receiver told which one is its own */
 	rx_seed(&s, RX_DOWNSTREAM | RX_NAMED, 32);
-	rx_frame(&s, ROP_FRAME | ROP_BCAST | ROP_SECOND, program_frame(g_frame, 1));
-	rx_frame(&s, ROP_FRAME | ROP_BCAST, program_frame(g_frame, 2));
+	rx_frame(&s, ROP_FRAME | ROP_BCAST | ROP_SECOND, program_frame(g_frame, sizeof g_frame, 1));
+	rx_frame(&s, ROP_FRAME | ROP_BCAST, program_frame(g_frame, sizeof g_frame, 2));
 	emit("rx", "downstream-other-desk", &s);
 	/* a downstream whose end marker is gone: it passes the gate and does not decode */
 	rx_seed(&s, RX_DOWNSTREAM, 32);
-	n = program_frame(g_frame, 1);
+	n = program_frame(g_frame, sizeof g_frame, 1);
 	g_frame[n - 1] = 0;
 	rx_frame(&s, ROP_RAW, n);
 	emit("rx", "downstream-bad-marker", &s);
@@ -1750,7 +1750,7 @@ static void gen_rx(void)
 	emit("rx", "return-other-box", &s);
 	/* a master's own 40-wide broadcast is heard before the box: no lock on it */
 	rx_seed(&s, RX_RETURN, 32);
-	rx_frame(&s, ROP_FRAME | ROP_BCAST | ROP_SECOND, program_frame(g_frame, 1));
+	rx_frame(&s, ROP_FRAME | ROP_BCAST | ROP_SECOND, program_frame(g_frame, sizeof g_frame, 1));
 	rx_frame(&s, ROP_FRAME, program_return(g_frame, 16, 1));
 	emit("rx", "return-broadcast-first", &s);
 	/* a frame cut to a length no box has, and to one channel */
@@ -1987,8 +1987,8 @@ static void gen_tap(void)
 	put8(&s, 0);
 	for (unsigned i = 0; i < 4; i++)
 		tap_frame(&s, TOP_FRAME | TOP_BCAST | TOP_FROM(1), 250,
-		          program_frame(g_frame, (uint16_t)i));
-	n = program_frame(g_frame, 4);
+		          program_frame(g_frame, sizeof g_frame, (uint16_t)i));
+	n = program_frame(g_frame, sizeof g_frame, 4);
 	tap_frame(&s, TOP_FRAME | TOP_BCAST | TOP_FROM(1), 250, n);
 	/* the copy keeps its marker and carries two bytes behind it: as it is, not
 	 * addressed again */
@@ -2003,7 +2003,7 @@ static void gen_tap(void)
 	put8(&s, 0);
 	tap_frame(&s, TOP_FRAME | TOP_BCAST | TOP_FROM(1), 250,
 	          fixture_frame(g_frame, &FIXTURES[1], 0));
-	tap_frame(&s, TOP_FRAME | TOP_BCAST | TOP_FROM(1), 250, program_frame(g_frame, 40000));
+	tap_frame(&s, TOP_FRAME | TOP_BCAST | TOP_FROM(1), 250, program_frame(g_frame, sizeof g_frame, 40000));
 	emit("tap", "desk-counter-jump", &s);
 	/* two broadcasts a microsecond apart whose counters are 40000 apart: a pace no int
 	 * holds */

@@ -83,7 +83,8 @@ funcs() {
 		reac_etf_qdisc_state stats_take2 stats_take1 stats_each reac_etf_qdisc_stats_read ;;
 	rx) echo transport/src/reac_rx.c transport/src/reac_ring.c transport/src/reac_pow2.h :: \
 		gate_accepts feed_frame reac_rx_peer_reset reac_next_pow2 reac_ring_init reac_ring_free \
-		reac_ring_readable reac_ring_writable reac_ring_write reac_ring_read_planar \
+		reac_ring_readable reac_ring_writable side_enter side_leave ring_write \
+		reac_ring_write ring_read_planar refused_read_silence reac_ring_read_planar ring_trim \
 		reac_ring_trim ;;
 	ingest) echo transport/src/reac_pacer.c src/reac_ctrl.c src/reac_master.c \
 		src/reac_master_fsm.c :: \
