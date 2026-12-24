@@ -847,25 +847,36 @@ $(LAW_DIR)/%: fuzz/fuzz_%.c fuzz/made-inputs.c libreac.a rebuild-laws
 # --- the library's own tests that lived in reac-pw ---
 # These programs compile no file of reac-pw: they test the control plane that moved here and
 # stayed behind in the consumer's tree, where no libreac change ran them. Each is
-# tests/test_reac_<name>.c, takes the protocol's numbers from tests/reac_test_facts.h, and
-# links libreac.a alone.
+# tests/test_reac_<name>.c and takes the protocol's numbers from tests/reac_test_facts.h.
+# LIB_TESTS link libreac.a alone; ENGINE_TESTS drive the engines of libreac-transport too.
 LIB_TESTS := ctrl headamp fsm master_no_enroll ohrca_chanmap master_fsm clock link_state disco hunt \
              role arbitration headamp_tx grant
 LIB_TEST_BINS := $(LIB_TESTS:%=test_reac_%) test_reac_grant_dwell
+ENGINE_TESTS := conf pacer_knob rt ring tx box_master_audio rx_dup carrier linkmon ifscan topo ifname \
+                rx_live_iface master s1608 pacer_clock slave vboxgain courtship box_badge box_identity \
+                box_master_identity mac pace_watch headamp_live role_swap conformance
+ENGINE_TEST_BINS := $(ENGINE_TESTS:%=test_reac_%)
 LIB_TEST_DEPS := tests/reac_test_facts.h tests/facts/reac_facts.h tests/facts/reac_facts_undef.h \
-                 $(wildcard tests/reac_*_golden.inc)
+                 $(wildcard tests/reac_*_golden.inc) tests/upstream_fixtures.inc
 LIB_TEST_CC = $(CC) $(CFLAGS) -D_GNU_SOURCE -Itests -Itests/facts $(INC)
 
 $(LIB_TEST_BINS) test_reac_hunt_captures: %: tests/%.c $(LIB_TEST_DEPS) libreac.a
 	$(LIB_TEST_CC) $< libreac.a -lm -o $@
 
-.PHONY: test-lib hunt-captures
+$(ENGINE_TEST_BINS): %: tests/%.c $(LIB_TEST_DEPS) libreac-transport.a libreac.a
+	$(LIB_TEST_CC) $< libreac-transport.a libreac.a -lm -lpthread -o $@
+
+.PHONY: test-lib test-engines hunt-captures
 test: test-lib
 # grant_dwell is one program under two environments: the knob is read once per process.
 test-lib: $(LIB_TEST_BINS)
 	@for t in $(LIB_TESTS); do $(RUN_TEST) ./test_reac_$$t || exit 1; done
 	REACPW_GRANT_DWELL_MS=5000 $(RUN_TEST) ./test_reac_grant_dwell
 	REACPW_GRANT_DWELL_MS=5000 REACPW_GRANT_ON_DECLARE=0 $(RUN_TEST) ./test_reac_grant_dwell
+
+test-transport: test-engines
+test-engines: $(ENGINE_TEST_BINS)
+	@for t in $(ENGINE_TESTS); do $(RUN_TEST) ./test_reac_$$t || exit 1; done
 
 # The one of them that replays the capture corpus (not in this repo): it exits 77 (SKIP)
 # without it, so like `make corpus` it is dev-only.
@@ -902,7 +913,7 @@ peer-replay-selftest:
 clean:
 	rm -f $(OBJS) $(OBJS:.o=.d) libreac.a test_segment_refusal test_reac test_capture test_braid test_upstream test_encode test_braid_width test_decode test_ports test_grant_width test_headamp_replay test_box_0832 test_ctrl test_link test_facts test_identity test_box_facts test_master_carriers test_master_capture test_wire_invariants test_reac_knock test_reac_tapwait test_reac_etf test_reac_etf_qdisc test_reac_etf_hwstamp test_sniffer_binds_first test_cfg test_boxreg test_box_width test_desk_or_box test_rx_ppm test_hold test_hunt_one_frame test_rate_detect test_clock test_identity_cksum test_code etf_probe topo_bind_probe corpus_check $(WIRE_TOOLS)
 	rm -f $(TRANSPORT_OBJS) $(TRANSPORT_OBJS:.o=.d) libreac-transport.a test_tap test_slave_audio_in_every_frame test_slave_identity_reply test_rx_twin test_rx_spoof test_peer_binding test_headamp_per_box test_topo_hears_vlans test_etf_qdisc_stats test_etf_qdisc_offload test_ifscan_physical test_rx_ppm_seq test_pacer_clock_ppm
-	rm -f $(LIB_TEST_BINS) test_reac_hunt_captures
+	rm -f $(LIB_TEST_BINS) $(ENGINE_TEST_BINS) test_reac_hunt_captures
 	rm -rf $(BUILD_DIR) transport/*.o transport/*.d
 
 .PHONY: all test test-transport conformance corpus wire-tools clean transport \
