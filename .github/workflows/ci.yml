@@ -126,6 +126,47 @@ jobs:
           grep -qx 'libreac.so.1()(64bit)' tr-requires.txt
           rpm -qlp "$lib" | grep -qx '/usr/lib64/libreac.so.1'
           rpm -qlp "$tr" | grep -qx '/usr/lib64/libreac-transport.so.1'
+      - name: Keep the packages for the users job
+        if: github.event_name == 'pull_request'
+        run: |
+          mkdir packages
+          cp ~/rpmbuild/RPMS/*/*.rpm packages/
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'pull_request'
+        with:
+          name: packages-fedora-${{ matrix.fedora }}
+          path: packages/
+          if-no-files-found: error
+          retention-days: 1
+
+  # The programs that use libreac, tested on the packages of this change before it is merged: they read the
+  # published package or libreac's main, so without this they meet a change after it. tests/users.sh judges.
+  # reac-pw's namespace tests, half an hour, are not in it.
+  users:
+    name: users (${{ matrix.user }})
+    if: github.event_name == 'pull_request'
+    needs: tests-package
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        user: [reac-pw, reac-repacer, reac-stageboxes]
+    container: fedora:45
+    steps:
+      - uses: Open-Mixer/.github/.github/actions/add-openmixer@openmixer-v1
+        with:
+          base-url: https://freereac.github.io
+          release-package: freereac-release
+      - name: Install git and python3
+        run: dnf install -y --setopt=install_weak_deps=False git python3
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages-fedora-45
+          path: packages
+      - name: The tests of ${{ matrix.user }}, on the packages of this change
+        run: tests/users.sh ${{ matrix.user }} packages
 
   fuzz:
     runs-on: ubuntu-latest
