@@ -18,8 +18,9 @@
 #   ARM 5  libreac-transport requires the libreac of its own build (spec `= %{version}-%{release}`,
 #          debian/control `libreac<sover> (= ${binary:Version})`): the soname no longer tells two
 #          releases apart (FreeREAC/libreac#89);
-#   ARM 6  libreac-transport refuses the reac-pw built before struct reac_pacer grew, which it would
-#          write past the end of: the spec's Conflicts and debian/control's Breaks name one version;
+#   ARM 6  libreac-transport refuses the reac-pw built before struct reac_pacer, struct reac_ring and
+#          struct reac_tap grew, which it would write past the end of: the spec's Conflicts and
+#          debian/control's Breaks name one version;
 #   ARM 7  libreac refuses the reac-pw built before reac_downstream_build and reac_decode took the
 #          size of the caller's buffer, in the same two places.
 # What the linker wrote is read by tests/conformance-soname.sh.

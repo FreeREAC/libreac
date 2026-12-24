@@ -51,9 +51,10 @@ Summary:        The REAC transport layer: sockets, pacer, RT threads, VLAN scan 
 # The libreac of this very build: the two ship from one source, and the soname (1 for both) no
 # longer tells one release from another.
 Requires:       %{name}%{?_isa} = %{version}-%{release}
-# struct reac_pacer grew, and its caller allocates it: a reac-pw built before that would run
-# against this library and have it write past the end of its memory.
-Conflicts:      reac-pw < 1.0.46
+# struct reac_pacer grew, then struct reac_ring and the struct reac_tap that holds one, and the caller
+# allocates each: a reac-pw built before that would run against this library and have it write past
+# the end of its memory.
+Conflicts:      reac-pw < 1.0.47
 
 %description -n libreac-transport
 libreac-transport is the REAC transport layer: AF_PACKET frame RX/TX over a lock-free
