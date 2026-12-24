@@ -551,7 +551,8 @@ test-transport: tests/test_slave_audio_in_every_frame.c tests/test_pacer_clock_s
 # against a libreac.a of its own: the same sources compiled with clang, ASan, UBSan
 # and libFuzzer's coverage hooks into build/fuzz/obj, so the ordinary build above is
 # never touched. fuzz/README.md says what each harness feeds and how to reproduce a
-# finding. None of these targets is part of `make test`.
+# finding. None of these targets is part of `make test`, which runs the same harnesses
+# without clang (test-laws, after the corpus below).
 #
 #   make fuzz                   build every harness
 #   make fuzz-run FUZZ_TIME=60  run each for the budget; red on any crash, the
@@ -786,6 +787,36 @@ $(FUZZ_GEN): fuzz/gen-corpus.c libreac.a
 
 fuzz-corpus: $(FUZZ_GEN)
 	$(FUZZ_GEN) fuzz/corpus
+
+# --- the harnesses' properties in the ordinary run ---
+# Each harness over its corpus and $(LAWS) inputs made from it, with no clang and no
+# sanitizer (fuzz/made-inputs.c). `make test` runs those of libreac.a, `make
+# test-transport` the three that need libreac-transport.a. The input that breaks a
+# property is left in build/laws/<harness>.input. Built every time, as every test is.
+# gcc takes two regions the harnesses do fill for uninitialized ones.
+LAWS         ?= 3000
+LAW_DIR      := $(BUILD_DIR)/laws
+LAW_TR_BINS  := $(FUZZ_TRANSPORT_HARNESSES:%=$(LAW_DIR)/%)
+LAW_BINS     := $(filter-out $(LAW_TR_BINS),$(FUZZ_HARNESSES:%=$(LAW_DIR)/%))
+# A package build turns fortify on with -Wp, which only -Wp turns off again; with it on,
+# glibc's own poll() and recv() come back in place of the fake kernel's.
+LAW_SRC_qdisc := $(FUZZ_NET) -Wp,-U_FORTIFY_SOURCE $(FUZZ_QDISC_SRC)
+RUN_LAWS      = @set -e; for b in $^; do $(RUN_TEST) $$b fuzz/corpus/$${b\#\#*/} $(LAWS); done
+
+.PHONY: test-laws test-laws-transport rebuild-laws
+test: test-laws
+test-transport: test-laws-transport
+test-laws: $(LAW_BINS)
+	$(RUN_LAWS)
+test-laws-transport: $(LAW_TR_BINS)
+	$(RUN_LAWS)
+
+$(LAW_TR_BINS): LAW_LIB := libreac-transport.a -lpthread
+$(LAW_TR_BINS): libreac-transport.a
+$(LAW_DIR)/%: fuzz/fuzz_%.c fuzz/made-inputs.c libreac.a rebuild-laws
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(FUZZ_TR_FLAGS) -Wno-maybe-uninitialized $(LAW_SRC_$*) $< fuzz/made-inputs.c \
+	    $(LAW_LIB) libreac.a -lm $(FUZZ_LDFLAGS_$*) -o $@
 
 # THE PEER-BINDING PROOF AGAINST THE RECORDED SESSIONS. Dev-only, like `corpus`: the
 # captures are not in this repo (REAC_CAPTURES, FreeREAC/reac-captures, git lfs pull).
