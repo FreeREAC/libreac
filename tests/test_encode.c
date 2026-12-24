@@ -20,6 +20,11 @@
  *    reac-pw at c86a2d6 (pre-move reac_tx_build); reac-pw's own suite pins the
  *    same constant from the other side of the wrap, so the two repos cannot
  *    drift apart silently.
+ *    The same for the way back: 9240 frames of a box to its master, every width a
+ *    box has here (2, 8, 16, 32, 38) and the 40 wide shape, through all eleven
+ *    reac_ctrl_build_* calls. Six carry audio, five are the handshake alone. This
+ *    digest was reac-pw's only (its test_reac_encode_golden.c), made by the same
+ *    old code.
  * 2. ROUND TRIP. reac_braid_encode -> reac_upstream_decode is the identity (up
  *    to 24-bit quantization) for every even box width 2..40 — the encoder and
  *    the decoder are inverses, which is the whole point of both living here.
@@ -43,6 +48,7 @@
 #include <reac/reac_sample.h>
 #include <reac/reac_encode.h>
 #include <reac/reac_upstream.h>
+#include <reac/reac_ctrl.h>
 
 static int fails;
 #define CHK(cond) do { \
@@ -55,6 +61,7 @@ static int fails;
  * it needs the old code, so treat a mismatch as "the wire format changed",
  * never as "update the constant". */
 #define DOWNSTREAM_GOLDEN 0xe86e36e1d979f244ULL
+#define UPSTREAM_GOLDEN   0xd55c2aca88584655ULL
 
 #define FNV_INIT  0xcbf29ce484222325ULL
 #define FNV_PRIME 0x100000001b3ULL
@@ -123,6 +130,59 @@ static uint64_t downstream_corpus(void)
 	return fnv;
 }
 
+/* A frame as a builder gave it, with its length, into the running digest.
+ * PRE:  a builder wrote `len` bytes at `f`, or refused and `len` is 0.
+ * POST: `fnv` took the length and those bytes, and nothing behind them. */
+static void absorb_frame(const uint8_t *f, size_t len)
+{
+	CHK(len <= REAC_FRAME_BYTES);
+	absorb_len(len);
+	absorb(f, len);
+}
+
+/* PRE:  CNT, NS and SCALES are the tables the old code ran with.
+ * POST: the digest of every frame the eleven builders gave, in the old order. */
+static uint64_t upstream_corpus(void)
+{
+	static const int NCH[6] = { 2, 8, 16, 32, 38, 40 };
+	static const uint8_t to[6]  = { 0x00, 0x1a, 0x2b, 0x3c, 0x4d, 0x5e };
+	static const uint8_t all[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+	static uint8_t f[REAC_FRAME_BYTES];
+	uint32_t seed = 0x50000;
+	int built = 0;
+
+	fnv = FNV_INIT;
+	for (int si = 0; si < 4; si++)
+		for (int ci = 0; ci < 6; ci++)
+			for (int ni = 0; ni < 5; ni++)
+				for (int ti = 0; ti < 7; ti++) {
+					int nch = NCH[ci], ns = NS[ni];
+					uint16_t cnt = CNT[ti];
+					/* no planes at all, once in seven, at every width */
+					float *const *pl = fill(seed++, SCALES[si], (si + ci + ni + ti) % 7 == 0);
+					uint8_t src[6] = { 0x00, 0x40, 0xab,
+					                   (uint8_t)si, (uint8_t)ci, (uint8_t)(ni * 8 + ti) };
+					size_t n = reac_ctrl_build_upstream_filler(f, to, src, cnt, nch, pl, ns);
+
+					built += n > 0;
+					absorb_frame(f, n);
+					absorb_frame(f, reac_ctrl_build_flood_filler(f, all, src, cnt, nch, pl, ns));
+					absorb_frame(f, reac_ctrl_build_coldconnect(f, to, src, cnt, nch, pl, ns));
+					absorb_frame(f, reac_ctrl_build_coldconnect_0013(f, to, src, cnt, nch, pl, ns));
+					absorb_frame(f, reac_ctrl_build_coldconnect_0016(f, to, src, cnt, nch, pl, ns));
+					absorb_frame(f, reac_ctrl_build_coldconnect_001a(f, to, src, cnt, nch, pl, ns));
+					absorb_frame(f, reac_ctrl_build_box_hb(f, to, src, cnt, nch));
+					absorb_frame(f, reac_ctrl_build_as(f, reac_box_catalogue_by_width(nch),
+					                                   REAC_BOX_BLOCK_CONFIG, to, src, cnt, NULL, 0));
+					absorb_frame(f, reac_ctrl_build_identity_first(f, to, src, cnt, nch));
+					absorb_frame(f, reac_ctrl_build_identity_last(f, to, src, cnt, nch));
+					absorb_frame(f, reac_ctrl_build_headamp(f, all, src, cnt, (uint8_t)(nch & 0x3f),
+					                                        (uint8_t)(ti % 3), (uint8_t)si));
+				}
+	CHK(built > 0);   /* a digest of refusals alone would say nothing */
+	return fnv;
+}
+
 /* ---- helpers ---- */
 
 static int32_t s24_at(const uint8_t *planar_pcm, int ch, int s)
@@ -144,6 +204,13 @@ int main(void)
 			fprintf(stderr, "FAIL downstream corpus digest: got 0x%016llx want 0x%016llx\n"
 			                "  the emitted BYTES changed — this is a wire-format regression\n",
 			        (unsigned long long)got, (unsigned long long)DOWNSTREAM_GOLDEN);
+		}
+		got = upstream_corpus();
+		if (got != UPSTREAM_GOLDEN) {
+			fails++;
+			fprintf(stderr, "FAIL upstream corpus digest: got 0x%016llx want 0x%016llx\n"
+			                "  the BYTES of a box's frame changed — this is a wire-format regression\n",
+			        (unsigned long long)got, (unsigned long long)UPSTREAM_GOLDEN);
 		}
 	}
 
