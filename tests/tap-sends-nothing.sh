@@ -22,8 +22,8 @@
 #                    must ALSO report a stream it found, a rate it measured and frames
 #                    it served, because a program that died at open is silent too.
 #
-# The peer end lives in a NESTED network namespace (tests/hearing-finds-a-segment.sh's
-# header has the reasoning). Nothing leaves the namespace, so it cannot perturb a live
+# The peer end lives in a NESTED network namespace (reac-pw's tests/hearing-finds-a-segment.sh
+# has the reasoning). Nothing leaves the namespace, so it cannot perturb a live
 # REAC segment. Skips (77) where the namespaces are unavailable or the master could not
 # hold its pacing — a measurement that could not be taken is not a pass.
 set -u
@@ -51,8 +51,9 @@ trap cleanup EXIT
 
 unshare -n sleep 600 &
 NSPID=$!
-for i in $(seq 20); do nsenter -t $NSPID -n true 2>/dev/null && break; sleep 0.1; done
-nsenter -t $NSPID -n true 2>/dev/null || {
+# comm says sleep only once the child is in its own namespace; nsenter also works before that.
+for i in $(seq 100); do [ "$(cat /proc/$NSPID/comm 2>/dev/null)" = sleep ] && break; sleep 0.1; done
+[ "$(cat /proc/$NSPID/comm 2>/dev/null)" = sleep ] || {
 	echo "SKIP: no nested network namespace for the peer end"; exit 77; }
 
 ip link add tps0 type veth peer name tpm0 || exit 90
