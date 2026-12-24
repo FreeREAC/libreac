@@ -141,8 +141,13 @@ facts-drift-check: $(BUILD_DIR)/reac_facts_assert.h $(BUILD_DIR)/reac_facts_box_
 	    echo "Refresh it: cp $(BUILD_DIR)/reac_facts_master_cadence.h include/reac/reac_facts_master_cadence.h"; \
 	    exit 1; }
 else
+# CI fetches reac-protocol and sets REAC_REQUIRE_FACTS_GATE=1: a gate that compared nothing is red there.
 facts-drift-check:
+ifeq ($(REAC_REQUIRE_FACTS_GATE),1)
+	@echo "REAC_PROTOCOL not reachable at $(REAC_PROTOCOL), or python3 has no yaml: the facts drift gate is required here" >&2; exit 1
+else
 	@echo "REAC_PROTOCOL not reachable at $(REAC_PROTOCOL); skipping the facts drift gate (standalone build, using the shipped tests/reac_facts_assert.h)"
+endif
 endif
 
 test: tests/test_segment_refusal.c tests/test_rx_ppm.c transport/src/reac_rx_ppm.h tests/test_reac_knock.c tests/test_reac_tapwait.c tests/test_reac_etf.c tests/test_reac_etf_qdisc.c tests/test_reac_etf_hwstamp.c transport/src/reac_etf_hwstamp.c transport/src/reac_etf_hwstamp.h transport/src/reac_etf.c transport/src/reac_etf.h transport/src/reac_etf_qdisc.c include/reac/transport/reac_etf_qdisc.h tests/test_master_capture.c tests/test_master_carriers.c tests/test_link.c tests/test_reac.c tests/test_capture.c tests/test_braid.c tests/test_upstream.c tests/test_encode.c tests/test_braid_width.c tests/test_decode.c tests/test_ports.c tests/test_grant_width.c tests/test_headamp_replay.c tests/test_box_table.c tests/test_box_0832.c tests/box_0832_fixtures.inc tests/test_ctrl.c tests/test_facts.c tests/test_identity.c tests/test_box_facts.c tests/test_no_getenv_conformance.c tests/test_wire_invariants.c tests/wire-invariants.inc tests/test_sniffer_binds_first.c tests/test_code.c tests/conformance-python-soname.sh tests/conformance-soname.sh tests/conformance-no-compat.sh python/libreac/__init__.py libreac.a $(FACTS_ASSERT_H)
@@ -788,6 +793,11 @@ $(FUZZ_GEN): fuzz/gen-corpus.c libreac.a
 fuzz-corpus: $(FUZZ_GEN)
 	$(FUZZ_GEN) fuzz/corpus
 
+# The committed seeds are what the generator writes: neither is changed without the other. Needs no clang.
+fuzz-corpus-check: $(FUZZ_GEN)
+	@tmp=$$(mktemp -d -p $(BUILD_DIR)) && $(FUZZ_GEN) $$tmp >/dev/null && diff -r $$tmp fuzz/corpus || \
+	  { echo "fuzz-corpus-check: fuzz/corpus is not what fuzz/gen-corpus.c writes; run make fuzz-corpus"; exit 1; }
+
 # --- the harnesses' properties in the ordinary run ---
 # Each harness over its corpus and $(LAWS) inputs made from it, with no clang and no
 # sanitizer (fuzz/made-inputs.c). `make test` runs those of libreac.a, `make
@@ -852,4 +862,4 @@ clean:
 
 .PHONY: all test test-transport conformance corpus wire-tools clean transport \
         peer-replay peer-attack peer-sabotage peer-replay-selftest \
-        fuzz fuzz-run fuzz-sabotage fuzz-records fuzz-cov fuzz-checks-selftest fuzz-corpus
+        fuzz fuzz-run fuzz-sabotage fuzz-records fuzz-cov fuzz-checks-selftest fuzz-corpus fuzz-corpus-check
