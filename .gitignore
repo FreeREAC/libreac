@@ -6,11 +6,18 @@
 /test_upstream
 /test_decode
 /test_encode
+/test_braid_width
+/test_rx_ppm
 
 libreac-*.tar.gz
 
 # build products: the test binaries the Makefile drops in the tree
 test_reac
+test_segment_refusal
+test_pacer_clock_step
+test_frame_ring_init
+test_pacer_clock_ppm
+test_rx_ppm_seq
 test_capture
 test_braid
 test_upstream
@@ -40,7 +47,6 @@ test_identity
 test_master_carriers
 test_master_capture
 test_wire_invariants
-test_abi_layout
 group_map_scan
 test_tap
 pace_hist
@@ -52,7 +58,10 @@ topo_bind_probe
 test_no_getenv_conformance
 test_rx_twin
 test_rx_spoof
+test_slave_audio_in_every_frame
+test_slave_identity_reply
 test_peer_binding
+test_headamp_per_box
 test_sniffer_binds_first
 test_reac_knock
 test_reac_tapwait
@@ -62,12 +71,12 @@ test_topo_hears_vlans
 
 # the 2026-09-25 review guards (make test)
 test_box_width
+test_capacity
 test_cfg
 test_boxreg
 test_rate_detect
 test_clock
 test_identity_cksum
-test_decode_plain_le
 test_code
 test_etf_qdisc_stats
 test_etf_qdisc_offload

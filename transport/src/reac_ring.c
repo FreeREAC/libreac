@@ -4,6 +4,7 @@
 #include <reac/transport/reac_ring.h>
 #include <stdlib.h>
 #include <string.h>
+#include "reac_pow2.h"   /* the power-of-two ceiling, shared with the frame ring */
 #ifdef REAC_RING_CHECK_SPSC
 #include <pthread.h>
 #endif
@@ -45,18 +46,10 @@ static void side_leave(_Atomic uint32_t *busy)
 	atomic_store_explicit(busy, 0, memory_order_release);
 }
 
-static uint32_t next_pow2(uint32_t v)
-{
-	if (v < 2)
-		return 2;
-	v--;
-	v |= v >> 1; v |= v >> 2; v |= v >> 4; v |= v >> 8; v |= v >> 16;
-	return v + 1;
-}
 
 int reac_ring_init(struct reac_ring *r, uint32_t channels, uint32_t capacity_frames)
 {
-	uint32_t cap = next_pow2(capacity_frames);
+	uint32_t cap = reac_next_pow2(capacity_frames);
 	/* Defense-in-depth: reject a zero request or a rounding overflow. next_pow2
 	 * wraps to 0 when the power-of-two ceiling exceeds UINT32_MAX; cap 0 would set
 	 * mask = cap-1 = 0xFFFFFFFF over a 0-slot calloc (which glibc returns non-NULL

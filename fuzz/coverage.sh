@@ -34,15 +34,19 @@ LLVM_COV=${LLVM_COV:-llvm-cov}
 FLOOR=fuzz/coverage-floor.txt
 [ -f "$FLOOR" ] || { echo "coverage.sh: no $FLOOR" >&2; exit 2; }
 low=
+gone=
 dead=
 norec=
 
 # The functions each harness covers: what "every parser line the harness means to
 # cover" means, one list per harness. Static functions are matched by bare name.
+# A NAME THE REPORT DOES NOT HAVE turns this red: a function renamed or moved to a file
+# that is not listed leaves the count in silence, and the floor sees it only when the
+# rest of the harness has no lines to spare.
 funcs() {
 	case $1 in
 	decode) echo src/reac_decode.c src/reac_upstream.c src/reac.c :: \
-		reac_frame_inspect reac_decode reac_decode_plain_le reac_upstream_channels \
+		reac_frame_inspect reac_decode reac_upstream_channels \
 		reac_upstream_decode reac_frame_is_reac reac_frame_counter reac_frame_clean_len ;;
 	ctrl) echo src/reac_ctrlblk.c src/reac_ctrl.c src/reac_ports.c :: \
 		reac_ctrl_parse kind_of_link1 reac_ctrl_kind_name reac_ctrl_checksum_verify \
@@ -70,13 +74,29 @@ funcs() {
 	knock) echo src/reac_knock.c :: reac_knock_init reac_knock_heard reac_knock_step ;;
 	grant) echo src/reac_grant.c src/reac_headamp_tx.c :: \
 		reac_grant_alloc_fits reac_grant_allocate reac_grant_headamp_value \
-		reac_grant_build_sweep param_value_ok reac_headamp_tx_init reac_headamp_tx_set \
+		reac_grant_build_sweep reac_headamp_cell_ok reac_headamp_tx_init reac_headamp_tx_set \
 		reac_headamp_default reac_headamp_tx_effective reac_headamp_tx_arm_scene \
 		reac_headamp_tx_set_resweep reac_headamp_tx_next ;;
 	pcap) echo src/pcap_source.c :: rd_u32 pcap_source_open pcap_source_next \
 		pcap_source_close ;;
 	qdisc) echo transport/src/reac_etf_qdisc.c :: qdisc_dump qdisc_kind state_each \
 		reac_etf_qdisc_state stats_take2 stats_take1 stats_each reac_etf_qdisc_stats_read ;;
+	rx) echo transport/src/reac_rx.c transport/src/reac_ring.c transport/src/reac_pow2.h :: \
+		gate_accepts feed_frame reac_rx_peer_reset reac_next_pow2 reac_ring_init reac_ring_free \
+		reac_ring_readable reac_ring_writable reac_ring_write reac_ring_read_planar \
+		reac_ring_trim ;;
+	ingest) echo transport/src/reac_pacer.c src/reac_ctrl.c src/reac_master.c \
+		src/reac_master_fsm.c :: \
+		reac_pacer_rx_ingest pev_push note_transition identity_write_begin \
+		identity_write_end sync_published_box reac_ctrl_classify_box_frame \
+		reac_master_has_box reac_master_peer_accepts reac_master_forget_box \
+		reac_master_set_box rebuild_grant_sweep reset_control_cadence enter_probing \
+		enter_granting reac_master_regrant reac_master_identity_answered \
+		enter_established grant_delivered scene_transfer_ready hold_join apply_edge \
+		release_held_join reac_master_rx reac_master_fsm_classify reac_master_fsm_step ;;
+	tap) echo transport/src/reac_tap.c :: \
+		reac_tap_survey_init reac_tap_survey_set_self stream_for resolve_by_role \
+		stream_fps resolve_by_frames note_model reac_tap_survey_frame ;;
 	*) echo "coverage.sh: no function list for harness '$1'" >&2; exit 2 ;;
 	esac
 }
@@ -89,9 +109,10 @@ for h in "$@"; do
 	bin=$B/fuzz_$h prof=$B/$h.profdata
 	echo "== fuzz_$h: $(ls fuzz/corpus/$h | wc -l) seed inputs"
 	# Name Regions Miss Cover Lines Miss Cover ...: keep the listed functions.
-	tot=$B/$h.covered
+	tot=$B/$h.covered miss=$B/$h.missing
+	: >"$miss"
 	"$LLVM_COV" report -show-functions "$bin" -instr-profile="$prof" $files |
-	awk -v want="$*" -v tot="$tot" '
+	awk -v want="$*" -v tot="$tot" -v miss="$miss" '
 		BEGIN { n = split(want, w, " "); for (i = 1; i <= n; i++) keep[w[i]] = 1 }
 		{ name = $1; sub(/^.*:/, "", name) }
 		(name in keep) && NF >= 10 {
@@ -99,11 +120,15 @@ for h in "$@"; do
 			lines += $5; missed += $6; seen[name] = 1
 		}
 		END {
-			for (k in keep) if (!(k in seen)) printf "  %-34s NOT FOUND in the report\n", k
+			for (k in keep) if (!(k in seen)) {
+				printf "  %-34s NOT FOUND in the report\n", k
+				print k > miss
+			}
 			printf "  %-34s lines %4d  missed %3d  %.2f%%\n", "TOTAL", lines, missed,
 			       lines ? 100 * (lines - missed) / lines : 0
 			print lines - missed > tot
 		}'
+	[ ! -s "$miss" ] || gone="$gone $h"
 	for f in "$@"; do
 		"$LLVM_COV" show "$bin" -instr-profile="$prof" -name-regex="^(.*:)?$f\$" $files \
 			2>/dev/null |
@@ -145,7 +170,8 @@ for h in "$@"; do
 done
 
 [ -z "$low" ] || echo "make fuzz-cov: RED -- below the coverage floor:$low"
+[ -z "$gone" ] || echo "make fuzz-cov: RED -- a listed function is not in the report:$gone"
 [ -z "$dead" ] || echo "make fuzz-cov: RED -- harness checks no seed reaches:$dead"
 [ -z "$norec" ] || echo "make fuzz-cov: RED -- harness checks with no mutant record:$norec"
-[ -z "$low$dead$norec" ] || exit 1
+[ -z "$low$gone$dead$norec" ] || exit 1
 echo "make fuzz-cov: every harness at or above its coverage floor, every check's guard reached and recorded"

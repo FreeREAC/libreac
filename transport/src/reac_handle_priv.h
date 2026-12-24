@@ -4,11 +4,11 @@
  * Private to transport/src — never installed (include/reac/transport/reac_handle.h
  * carries only the incomplete type).
  *
- * WHY THE ETF STATE LIVES HERE AND NOT IN struct reac_pacer. That struct's memory
- * layout is an INTERFACE — reac-pw embeds it and reads its members directly, and
- * tests/abi-layout.inc records the offset of every one of them. A field added there
- * moves everything behind it and segfaults an installed daemon built against the
- * previous header (the 2026-09-14 rollback, 99 restarts). The handle is the
+ * WHY THE ETF STATE LIVES HERE AND NOT IN struct reac_pacer. That struct is public —
+ * reac-pw embeds it and reads its members directly, and a field added there moves
+ * everything behind it for a daemon built against the previous header (the 2026-09-14
+ * rollback, 99 restarts; the soname is 1 and does not move, so only a consumer's version floor
+ * stands between it and an older header). The handle is the
  * transport spec's declared home for backend-private state precisely so a second
  * backend costs no public struct a single byte: it is an incomplete type, it
  * appears in no ABI table, and the seven objects that hold one hold only a pointer.
@@ -34,6 +34,13 @@ struct reac_handle {
 	struct reac_etf_grid etf_grid;       /* the exact launch grid */
 	uint64_t             etf_refused;    /* frames the qdisc would not launch */
 	uint8_t              etf_first_code; /* SO_EE_CODE of the first refusal seen */
+	/* THE SYSTEM CLOCK WAS SET BACK (reac_pacer_launch_queue_stale). `etf_stale` is the
+	 * number of the hold in force, 0 for none, written by the pacer thread;
+	 * `etf_renewed` is the hold whose queue the daemon has replaced. */
+	_Atomic uint32_t     etf_stale;
+	_Atomic uint32_t     etf_renewed;
+	/* The daemon forbids the way past the queue (reac_pacer_launch_queue_bypass). */
+	_Atomic int          etf_no_bypass;
 	/* Why ETF is NOT running, when the DEFAULT asked for it and a precondition
 	 * was missing: a static phrase from reac_etf_refusal_name, never allocated.
 	 * NULL while ETF is running and while the operator asked for `thread`. The

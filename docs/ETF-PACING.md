@@ -10,7 +10,8 @@ set of counters; what differs is **who decides the instant a frame leaves the ma
 | the egress instant is | a launch time the kernel holds the frame until | this thread's wake |
 | the thread must be | **early**, by one lead | **punctual** |
 | syscall | `sendmsg` + `SCM_TXTIME` | `sendto` |
-| slot clock | `CLOCK_TAI` | `CLOCK_MONOTONIC` |
+| the instant is counted in | `CLOCK_TAI` | `CLOCK_MONOTONIC` |
+| the thread sleeps on | `CLOCK_MONOTONIC` | `CLOCK_MONOTONIC` |
 | needs | an etf qdisc, `SO_TXTIME`, a disciplined TAI offset | nothing |
 
 **The daemon installs the qdisc; nobody types a `tc` line on a rig.** The backend and the
@@ -49,6 +50,37 @@ its laws are carried here rather than rediscovered:
 
 Three things the repacer did **not** do are done here, each because its absence cost that project
 real time — see *Preconditions*.
+
+## When the system clock is set
+
+`CLOCK_TAI` follows every set of the system time, and `sch_etf` refuses a launch time that has
+passed or that is earlier than the last one it released. Slewing (what `chronyd` does once it is
+in step) moves neither. A set does:
+
+| the clock is set | what the pacer does | what the wire sees |
+|---|---|---|
+| forward | re-bases the grid; the queued frames have expired and the queue drops them | one lead without frames |
+| back by less than a lead | waits | a gap as long as the step; nothing lost, nothing out of order |
+| back by more | sends past the queue (`PACKET_QDISC_BYPASS`) and times its own frames until launch times are valid again | the cadence goes on; the counter jumps over the frames in the queue |
+
+The queue still holds the frames of one lead, and nothing without `CAP_NET_ADMIN` can take them
+out. When the clock has caught up they leave, once and in the cadence, with the counter, the audio
+and the control block they were given before the clock was set, and the launch grid goes on behind
+them. That is not harmless: a head-amp record among them puts its old value back on the box, and
+the master asserts a value once. So whoever put the queue on the device replaces it, which drops
+those frames and makes launch times usable at once: `reac_pacer_launch_queue_stale()` says that the
+queue refuses, and `reac_pacer_launch_queue_renewed()` that it was replaced.
+
+A frame past the queue is past all of the device's egress, so a `clsact` drop that keeps a port
+silent does not hold it back: with the drop on, ten of ten frames sent this way left the port, and
+none of those sent through the queue. A daemon with such a drop forbids the way past the queue
+before it installs the drop, with `reac_pacer_launch_queue_bypass(p, 0)`.
+
+Measured on Linux 7.3.10 with a software etf queue on a veth pair, 8000 fps, the clock set back by
+3 s: without this the wire is silent for 3 s; with it no 250 ms window is short of frames, 18 old
+frames leave when the clock has caught up, and none when the queue is replaced. What a stagebox
+makes of those 18 is not measured, and neither is the hardware launch, where the NIC's own clock
+has to follow the set as well.
 
 ## The launch grid is exact
 
