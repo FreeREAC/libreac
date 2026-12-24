@@ -320,6 +320,11 @@ sanitizer runtimes stay shared, because AddressSanitizer does not support a full
 executable; a static riscv64 build for verification links the same harness sources against a
 static `libreac.a` of its own.
 
+`make test` and `make test-transport` run the same harnesses with no clang and no sanitizer: each
+over its corpus and 3000 inputs made from it by a generator with a fixed state
+(`fuzz/made-inputs.c`; `LAWS=<count>` sets another count). The input that breaks a property is left
+in `build/laws/<harness>.input`.
+
 One harness by hand, with its corpus and a scratch directory for what it finds:
 
 ```
