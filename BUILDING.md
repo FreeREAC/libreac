@@ -21,6 +21,10 @@ Every test runs through `tests/run-test.sh`, which gives it a timeout; a test th
 proved this machine cannot host it (a network-namespace test without `unshare`) and is
 reported as SKIP, never as a pass.
 
+CI also runs the tests of three programs that use libreac (`reac-pw`, `reac-repacer`,
+`reac-stageboxes`) on the packages of each pull request: `tests/users.sh`, which says what is
+red and what is not. It replaces the installed libreac, so it is for a throw-away container.
+
 ## Tools
 
 The wire-analysis tools under `tools/` (`headamp_trace`, `wire_census`, `ctrl_delta`, ...):
