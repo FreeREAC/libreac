@@ -793,6 +793,11 @@ $(FUZZ_GEN): fuzz/gen-corpus.c libreac.a
 fuzz-corpus: $(FUZZ_GEN)
 	$(FUZZ_GEN) fuzz/corpus
 
+# The committed seeds are what the generator writes: neither is changed without the other. Needs no clang.
+fuzz-corpus-check: $(FUZZ_GEN)
+	@tmp=$$(mktemp -d -p $(BUILD_DIR)) && $(FUZZ_GEN) $$tmp >/dev/null && diff -r $$tmp fuzz/corpus || \
+	  { echo "fuzz-corpus-check: fuzz/corpus is not what fuzz/gen-corpus.c writes; run make fuzz-corpus"; exit 1; }
+
 # --- the harnesses' properties in the ordinary run ---
 # Each harness over its corpus and $(LAWS) inputs made from it, with no clang and no
 # sanitizer (fuzz/made-inputs.c). `make test` runs those of libreac.a, `make
@@ -857,4 +862,4 @@ clean:
 
 .PHONY: all test test-transport conformance corpus wire-tools clean transport \
         peer-replay peer-attack peer-sabotage peer-replay-selftest \
-        fuzz fuzz-run fuzz-sabotage fuzz-records fuzz-cov fuzz-checks-selftest fuzz-corpus
+        fuzz fuzz-run fuzz-sabotage fuzz-records fuzz-cov fuzz-checks-selftest fuzz-corpus fuzz-corpus-check
