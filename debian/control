@@ -41,7 +41,7 @@ Architecture: any
 Multi-Arch: same
 Depends: libreac1 (= ${binary:Version}), ${shlibs:Depends}, ${misc:Depends}
 Replaces: libreac-transport7, libreac-transport1.12.0, libreac-transport1.12.1, libreac-transport1.12.2
-Breaks: libreac-transport7, libreac-transport1.12.0, libreac-transport1.12.1, libreac-transport1.12.2, reac-pw (<< 1.0.46)
+Breaks: libreac-transport7, libreac-transport1.12.0, libreac-transport1.12.1, libreac-transport1.12.2, reac-pw (<< 1.0.47)
 Description: Roland REAC transport layer
  libreac-transport carries the REAC protocol of libreac over the network:
  AF_PACKET frame receive and send over a lock-free ring, a real-time cadence

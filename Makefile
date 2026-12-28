@@ -480,7 +480,7 @@ transport: libreac-transport.a
 # 802.1Q tag). Absent, the test prints CORPUS ARM NOT RUN rather than passing quietly.
 REAC_TAP_CAPTURE ?=
 
-test-transport: tests/test_slave_audio_in_every_frame.c tests/test_pacer_clock_step.c tests/test_slave_identity_reply.c tests/slave_identity_golden.inc tests/test_frame_ring_init.c tests/test_tap.c tests/test_rx_twin.c tests/test_rx_spoof.c tests/test_peer_binding.c tests/test_headamp_per_box.c tests/test_topo_hears_vlans.c tests/test_etf_qdisc_stats.c tests/test_etf_qdisc_offload.c tests/test_ifscan_physical.c tests/test_rx_ppm_seq.c tests/test_pacer_clock_ppm.c tests/netns_veth.h libreac-transport.a libreac.a
+test-transport: tests/test_ring_door.c tests/test_slave_audio_in_every_frame.c tests/test_pacer_clock_step.c tests/test_slave_identity_reply.c tests/slave_identity_golden.inc tests/test_frame_ring_init.c tests/test_tap.c tests/test_rx_twin.c tests/test_rx_spoof.c tests/test_peer_binding.c tests/test_headamp_per_box.c tests/test_topo_hears_vlans.c tests/test_etf_qdisc_stats.c tests/test_etf_qdisc_offload.c tests/test_ifscan_physical.c tests/test_rx_ppm_seq.c tests/test_pacer_clock_ppm.c tests/netns_veth.h libreac-transport.a libreac.a
 	# THE SLAVE ANSWERS THE DESK'S IDENTITY POLL INSIDE THE BOX'S OWN BOUND (W5 on OHRCA).
 	# Replayed from an M-5000 courting our slave and the same desk courting a real S-1608:
 	# every identity RQ1 the box holds an answer for is answered within the real box's
@@ -496,6 +496,10 @@ test-transport: tests/test_slave_audio_in_every_frame.c tests/test_pacer_clock_s
 	# THE FRAME RING REFUSES A REQUEST IT CANNOT HOLD (a rounding overflow was a 0-slot ring).
 	$(CC) $(CFLAGS) -D_GNU_SOURCE $(INC) tests/test_frame_ring_init.c libreac-transport.a libreac.a -lm -lpthread -o test_frame_ring_init
 	$(RUN_TEST) ./test_frame_ring_init
+	# THE RING'S DOOR: a NULL planar / dst / plane is refused and counted, never dereferenced
+	# on the RT thread; the SPSC discipline is checked (see tests/test_ring_door.c).
+	$(CC) $(CFLAGS) -D_GNU_SOURCE -DREAC_RING_CHECK_SPSC $(INC) tests/test_ring_door.c transport/src/reac_ring.c -lpthread -o test_ring_door
+	$(RUN_TEST) ./test_ring_door
 	$(CC) $(CFLAGS) -Itests $(INC) tests/test_tap.c libreac-transport.a libreac.a -lm -lpthread -o test_tap
 	$(RUN_TEST) ./test_tap $(REAC_TAP_CAPTURE)
 	$(RUN_TEST) tools/conformance-tap-silent.sh
