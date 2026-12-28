@@ -280,6 +280,16 @@ int reac_detect_rate_fd(int fd, int window_ms);
  * 24312, every field after rx_identity shifted by 8) and libreac-transport.so.3
  * becomes .so.4. Same rule, one library along.
  *
+ * 1.14.0: THE CALLER SAYS HOW LONG ITS BUFFER IS (#90). reac_downstream_build and reac_decode take
+ *        out_cap, the room at `out`: a buffer that is too short, or none, gets -1 and not one
+ *        byte is written.
+ *        The ring holds its own door (#151): reac_ring_write and reac_ring_read_planar refuse a
+ *        missing pointer and a second writer or reader, and struct reac_ring counts them in
+ *        `refused` and `spsc_violations`.
+ *        struct reac_ring grew from 48 to 88 bytes, struct reac_tap by 360, and their caller
+ *        allocates them: a program is rebuilt. The packages refuse a reac-pw below 1.0.47 and a
+ *        reac-aes67 below 0.3.1. The soname stays 1.
+ *
  * 1.13.0: THE HEAD-AMP VALUES BELONG TO A BOX, NOT TO A WIRE CHANNEL (#117). A pacer keeps one
  *        table for each box it has had (reac_headamp_bank.h), and a box nobody set anything on
  *        is sent the defaults, 48 V off. So reac_pacer_headamp_set and reac_headamp_pack take
@@ -448,7 +458,7 @@ int reac_detect_rate_fd(int fd, int window_ms);
  * break. `reac_master_tunables_set`, `reac_pacer_tunables_set` and
  * `reac_transport_tunables_set` are ADDED symbols only; LIBREAC_ABI stays 4. */
 #define LIBREAC_VERSION_MAJOR 1
-#define LIBREAC_VERSION_MINOR 13
+#define LIBREAC_VERSION_MINOR 14
 #define LIBREAC_VERSION_PATCH 0
 
 /* THE SONAME OF BOTH LIBRARIES IS 1 (owner ruling 2026-12-03, spec 2026-12-03-soname-1):

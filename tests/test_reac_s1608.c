@@ -26,6 +26,7 @@
 #include <reac/reac.h>
 #include <reac/reac_encode.h>
 
+#include <assert.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>
@@ -42,11 +43,15 @@
 static const uint8_t M300_MAC[6] = { 0x00, 0x40, 0xab, 0xc9, 0xd8, 0x5b };
 static const uint8_t OUR_MAC[6]  = { 0x00, 0x40, 0xab, 0x00, 0x00, 0x01 };
 
-/* Build a base FILLER then let the master stamp the control block into [16:50]. */
+/* Build a base FILLER then let the master stamp the control block into [16:50].
+ * PRE:  `f` holds REAC_FRAME_BYTES; `idx` is a frame of the kind `emit`.
+ * POST: `f` is one whole frame with the control block of `emit` in it. */
 static void stamp(const struct reac_master *m, uint8_t *f,
                   enum reac_master_emit emit, int idx)
 {
-	reac_downstream_build(f, NULL, 0, REAC_SAMPLES_PER_PKT, 0x1234, OUR_MAC);
+	int len = reac_downstream_build(f, REAC_FRAME_BYTES, NULL, 0, REAC_SAMPLES_PER_PKT,
+	                                0x1234, OUR_MAC);
+	assert(len == REAC_FRAME_BYTES);
 	reac_master_stamp(m, f, emit, idx);
 }
 
@@ -79,7 +84,9 @@ static int check_all_checksums(const struct reac_master *m)
  * transcribed off the live M-200, so the goldens stay the oracle. Assert:
  *   - the emitted chunks walk the body in order, byte-exact vs those captures;
  *   - consecutive chunks are never identical (they were, under the old model);
- *   - every FILLER between chunks carries 16x "00 <that chunk's checksum>". */
+ *   - every FILLER between chunks carries 16x "00 <that chunk's checksum>".
+ * PRE:  none, the master is built here.
+ * POST: 0 after ten chunks and more than 100 fillers, 1 at the first check that fails. */
 static int test_probe_rotation(void)
 {
 	uint8_t f[REAC_FRAME_BYTES];
@@ -96,7 +103,8 @@ static int test_probe_rotation(void)
 		uint16_t cnt;
 		int idx;
 		enum reac_master_emit e = reac_master_next(&m, &cnt, &idx);
-		reac_downstream_build(f, NULL, 0, REAC_SAMPLES_PER_PKT, cnt, OUR_MAC);
+		CHK(reac_downstream_build(f, sizeof f, NULL, 0, REAC_SAMPLES_PER_PKT, cnt, OUR_MAC)
+		    == REAC_FRAME_BYTES);
 		reac_master_stamp(&m, f, e, idx);
 
 		if (e == REAC_M_EMIT_SCENE_CHUNK) {

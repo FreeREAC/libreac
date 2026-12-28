@@ -32,6 +32,7 @@
 #include <reac/reac.h>
 #include <reac/reac_encode.h>
 
+#include <assert.h>
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
@@ -71,12 +72,16 @@ static const uint8_t BOX2[6] = { 0x00, 0x40, 0xab, 0x09, 0x09, 0x09 };
 #define FPS REAC_PKT_RATE_96K
 
 /* Build a base downstream FILLER (so the audio + tail are present), then let the
- * master stamp the control block, and return the frame in `out`. */
+ * master stamp the control block, and return the frame in `out`.
+ * PRE:  `out` holds REAC_FRAME_BYTES; `idx` is a frame of the kind `emit`.
+ * POST: `out` is one whole frame with the control block of `emit` in it. */
 static void build_and_stamp(const struct reac_master *m, uint8_t *out,
                             enum reac_master_emit emit, int idx,
                             float *const *planar)
 {
-	reac_downstream_build(out, planar, REAC_MAX_CHANNELS, REAC_SAMPLES_PER_PKT, 0x1234, SRC);
+	int len = reac_downstream_build(out, REAC_FRAME_BYTES, planar, REAC_MAX_CHANNELS,
+	                                REAC_SAMPLES_PER_PKT, 0x1234, SRC);
+	assert(len == REAC_FRAME_BYTES);
 	reac_master_stamp(m, out, emit, idx);
 }
 
@@ -141,6 +146,8 @@ static void establish(struct reac_master *m, uint16_t *cnt, const uint8_t box[6]
 	reac_master_rx(m, REAC_M_RX_BOX_UNICAST, box, NULL);
 }
 
+/* PRE:  none, every input is built here.
+ * POST: 0 when every check held, 1 at the first that did not, with its line on stderr. */
 int main(void)
 {
 	/* planar audio for the FILLER-survives test */
@@ -407,7 +414,7 @@ int main(void)
 	const struct reac_mode mode = { REAC_SAMPLE_RATE_48K, REAC_MAX_CHANNELS, REAC_SAMPLES_PER_PKT };
 	build_and_stamp(&m, f, REAC_M_EMIT_FILLER, 0, planar);
 	uint8_t s24[REAC_MAX_CHANNELS * REAC_SAMPLES_PER_PKT * REAC_RESOLUTION];
-	int ns = reac_decode(f, REAC_FRAME_BYTES, &mode, s24);
+	int ns = reac_decode(f, REAC_FRAME_BYTES, &mode, s24, sizeof s24);
 	CHK(ns == REAC_SAMPLES_PER_PKT);
 	CHK(REACT_BE16(f + REAC_TYPED_BLOCK_OFF) == REAC_TYPE_FILLER);        /* FILLER keeps type 00 00 */
 
@@ -774,7 +781,7 @@ int main(void)
 		static const uint8_t src[6] = { 0x00, 0x40, 0xab, 0x00, 0x00, 0x01 };
 		uint8_t frame[REAC_FRAME_BYTES];
 		float *planar[REAC_MAX_CHANNELS] = { 0 };
-		CHK(reac_downstream_build(frame, planar, 0, REAC_SAMPLES_PER_PKT, 0, src) == REAC_FRAME_BYTES);
+		CHK(reac_downstream_build(frame, sizeof frame, planar, 0, REAC_SAMPLES_PER_PKT, 0, src) == REAC_FRAME_BYTES);
 
 		/* the master FSM itself scales purely off fps for both profiles (no 48k
 		 * assumption baked into reac_master_init: cycle_len/chanmap_off/etc are

@@ -71,6 +71,8 @@ test_topo_hears_vlans
 
 # the 2026-09-25 review guards (make test)
 test_box_width
+test_capacity
+test_ring_door
 test_cfg
 test_boxreg
 test_rate_detect

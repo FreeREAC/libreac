@@ -2,7 +2,7 @@
 # libreac, the Roland REAC protocol library, and libreac-transport, the sockets and threads that
 # carry it, from one source and one version. Two libraries, four binary packages.
 Name:           libreac
-Version:        1.13.0
+Version:        1.14.0
 # THE SONAME OF BOTH LIBRARIES IS 1 (owner ruling 2026-12-03, spec 2026-12-03-soname-1):
 # libreac.so.1 and libreac-transport.so.1, the real files keeping the full version. rpm generates
 # this package's `provides` and every consumer's runtime `requires` from it, so a consumer built
@@ -21,6 +21,11 @@ BuildRequires:  gcc
 BuildRequires:  make
 BuildRequires:  python3
 BuildRequires:  python3
+# reac_downstream_build and reac_decode take the size of the caller's buffer: a reac-pw or a
+# reac-aes67 built before that would hand this library its arguments in the old order, and the
+# soname says nothing.
+Conflicts:      reac-pw < 1.0.47
+Conflicts:      reac-aes67 < 0.3.1
 
 %description
 libreac speaks Roland REAC, the protocol between Roland digital consoles and their
@@ -48,9 +53,10 @@ Summary:        The REAC transport layer: sockets, pacer, RT threads, VLAN scan 
 # The libreac of this very build: the two ship from one source, and the soname (1 for both) no
 # longer tells one release from another.
 Requires:       %{name}%{?_isa} = %{version}-%{release}
-# struct reac_pacer grew, and its caller allocates it: a reac-pw built before that would run
-# against this library and have it write past the end of its memory.
-Conflicts:      reac-pw < 1.0.46
+# struct reac_pacer grew, then struct reac_ring and the struct reac_tap that holds one, and the caller
+# allocates each: a reac-pw built before that would run against this library and have it write past
+# the end of its memory.
+Conflicts:      reac-pw < 1.0.47
 
 %description -n libreac-transport
 libreac-transport is the REAC transport layer: AF_PACKET frame RX/TX over a lock-free
@@ -184,6 +190,14 @@ LIBREAC_SHARED_DIR="$PWD" make test
 %{_libexecdir}/libreac/tests/fake_box
 
 %changelog
+* Mon Dec 28 2026 Pau Aliagas <linuxnow@gmail.com> - 1.14.0-1
+- Building and decoding a frame take the size of the caller's buffer. One that is too short
+  is refused and nothing is written; before, the frame ran past its end (#90)
+- The audio ring refuses a missing pointer, and a second writer or reader, and counts both;
+  before, the program ended or the sound was mixed up (#151)
+- A program that uses libreac has to be built again: libreac needs reac-pw 1.0.47 or later,
+  and reac-aes67 0.3.1 or later
+
 * Wed Dec 23 2026 Pau Aliagas <linuxnow@gmail.com> - 1.13.0-1
 - 48 V, pad and gain are kept for each stagebox: a box plugged in after another no longer
   gets the 48 V of the first (#117)
