@@ -1,3 +1,16 @@
+libreac (1.14.0) unstable; urgency=medium
+
+  * Building and decoding a frame take the size of the caller's buffer. One
+    that is too short is refused and nothing is written; before, the frame
+    ran past its end (#90).
+  * The audio ring refuses a missing pointer, and a second writer or reader,
+    and counts both; before, the program ended or the sound was mixed up
+    (#151).
+  * A program that uses libreac has to be built again: libreac needs reac-pw
+    1.0.47 or later, and reac-aes67 0.3.1 or later.
+
+ -- Pau Aliagas <linuxnow@gmail.com>  Mon, 28 Dec 2026 18:45:00 +0100
+
 libreac (1.13.0) unstable; urgency=medium
 
   * 48 V, pad and gain are kept for each stagebox: a box plugged in after

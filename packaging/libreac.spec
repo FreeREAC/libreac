@@ -2,7 +2,7 @@
 # libreac, the Roland REAC protocol library, and libreac-transport, the sockets and threads that
 # carry it, from one source and one version. Two libraries, four binary packages.
 Name:           libreac
-Version:        1.13.0
+Version:        1.14.0
 # THE SONAME OF BOTH LIBRARIES IS 1 (owner ruling 2026-12-03, spec 2026-12-03-soname-1):
 # libreac.so.1 and libreac-transport.so.1, the real files keeping the full version. rpm generates
 # this package's `provides` and every consumer's runtime `requires` from it, so a consumer built
@@ -190,6 +190,14 @@ LIBREAC_SHARED_DIR="$PWD" make test
 %{_libexecdir}/libreac/tests/fake_box
 
 %changelog
+* Mon Dec 28 2026 Pau Aliagas <linuxnow@gmail.com> - 1.14.0-1
+- Building and decoding a frame take the size of the caller's buffer. One that is too short
+  is refused and nothing is written; before, the frame ran past its end (#90)
+- The audio ring refuses a missing pointer, and a second writer or reader, and counts both;
+  before, the program ended or the sound was mixed up (#151)
+- A program that uses libreac has to be built again: libreac needs reac-pw 1.0.47 or later,
+  and reac-aes67 0.3.1 or later
+
 * Wed Dec 23 2026 Pau Aliagas <linuxnow@gmail.com> - 1.13.0-1
 - 48 V, pad and gain are kept for each stagebox: a box plugged in after another no longer
   gets the 48 V of the first (#117)
