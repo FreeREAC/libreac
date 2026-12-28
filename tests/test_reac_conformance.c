@@ -33,6 +33,7 @@
 #include <reac/reac.h>
 #include <reac/reac_encode.h>
 
+#include <assert.h>
 #include <stdio.h>
 #include <string.h>
 #include "reac_test_facts.h"   /* the protocol's numbers, from their one declaration */
@@ -58,12 +59,16 @@
 
 /* Build a base downstream FILLER frame (silent audio, so only the control
  * block matters) then let the master stamp it — the same pattern as
- * test_reac_master.c's build_and_stamp / test_reac_s1608.c. */
+ * test_reac_master.c's build_and_stamp / test_reac_s1608.c.
+ * PRE:  `out` holds REAC_FRAME_BYTES; `idx` is a frame of the kind `emit`.
+ * POST: `out` is one whole frame with the control block of `emit` in it. */
 static void build_and_stamp(const struct reac_master *m, uint8_t *out,
                             enum reac_master_emit emit, int idx)
 {
 	float *planar[REAC_MAX_CHANNELS] = { 0 };   /* NULL per-channel -> silent */
-	reac_downstream_build(out, planar, REAC_MAX_CHANNELS, REAC_SAMPLES_PER_PKT, 0x1234, m->src);
+	int len = reac_downstream_build(out, REAC_FRAME_BYTES, planar, REAC_MAX_CHANNELS,
+	                                REAC_SAMPLES_PER_PKT, 0x1234, m->src);
+	assert(len == REAC_FRAME_BYTES);
 	reac_master_stamp(m, out, emit, idx);
 }
 

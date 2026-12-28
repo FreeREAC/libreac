@@ -64,11 +64,11 @@ static const struct reac_disco_entry *entry(const struct reac_disco_table *t,
 	return NULL;
 }
 
-/* The desk's own downstream frame: 40 wide, BROADCAST, from the desk. */
+/* The desk's own downstream frame: 40 wide, BROADCAST, from the desk. `f` holds a whole frame. */
 static size_t desk_downstream(uint8_t *f)
 {
 	float *none[1] = { NULL };
-	return (size_t)reac_downstream_build(f, none, 0, 12, 7, DESK);
+	return (size_t)reac_downstream_build(f, REAC_FRAME_BYTES, none, 0, 12, 7, DESK);
 }
 
 /* The same frame with the desk's cfea master announce over its control block. */

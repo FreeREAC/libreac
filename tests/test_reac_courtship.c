@@ -66,7 +66,9 @@ struct court {
 };
 
 /* One master slot: emit, feed the slave (if PHY up), feed the slave's response
- * back into the master. Returns 0, or -1 on an internal check failure. */
+ * back into the master.
+ * PRE:  `c` is a court whose master and slave are set up.
+ * POST: 0 and one slot later, or -1 when a check inside it failed. */
 static int step(struct court *c)
 {
 	uint8_t mf[REAC_FRAME_BYTES];
@@ -79,7 +81,9 @@ static int step(struct court *c)
 		return -1;                          /* counter must free-run */
 	c->m_counter_next++;
 
-	reac_downstream_build(mf, NULL, 0, REAC_SAMPLES_PER_PKT, counter, M_SRC);
+	if (reac_downstream_build(mf, sizeof mf, NULL, 0, REAC_SAMPLES_PER_PKT, counter, M_SRC)
+	    != REAC_FRAME_BYTES)
+		return -1;
 	reac_master_stamp(&c->m, mf, e, idx);
 
 	switch (e) {

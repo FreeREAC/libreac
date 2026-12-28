@@ -107,7 +107,7 @@ ssize_t __wrap_recv(int fd, void *buf, size_t len, int flags)
 		/* The desk's grant is the box's own join record, sent back to it. */
 		n = reac_ctrl_build_coldconnect(f, BOX, DESK, T.desk_counter++, 16, NULL, 0);
 	else
-		n = (size_t)reac_downstream_build(f, NULL, 0, REAC_SAMPLES_PER_PKT,
+		n = (size_t)reac_downstream_build(f, len, NULL, 0, REAC_SAMPLES_PER_PKT,
 		                                  T.desk_counter++, DESK);
 	feed_inputs();
 	if (T.surplus && T.desk_counter % T.surplus == 0)
