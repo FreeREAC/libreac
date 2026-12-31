@@ -31,6 +31,9 @@ struct reac_handle {
 	 * timing-identical to the pacer as it was: nothing below is read at all. */
 	int                  etf_on;
 	uint32_t             etf_lead_ns;    /* how far ahead of launch we submit */
+	uint32_t             etf_release_ns; /* the nearest launch time a new grid starts at:
+	                                      * the software delta, or REAC_ETF_HW_ROOM_NS
+	                                      * where the card launches */
 	struct reac_etf_grid etf_grid;       /* the exact launch grid */
 	uint64_t             etf_refused;    /* frames the qdisc would not launch */
 	uint8_t              etf_first_code; /* SO_EE_CODE of the first refusal seen */

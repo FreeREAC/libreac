@@ -21,7 +21,9 @@
  * F set back by less than a lead. G a live rate change: the launch grid takes the new
  * pace, with the clock left alone and with the queue on hold. H set back while the daemon
  * forbids the way past the queue. I the machine stalls: neither the thread nor the
- * queue's release timer runs. J the thread alone is late, and the queue goes on. */
+ * queue's release timer runs. J the thread alone is late, and the queue goes on.
+ * K the card launches: a frame is on the wire at the same moment after the wake as in arm A,
+ * and a stall shorter than the launch offset is not heard. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -81,11 +83,16 @@ static struct {
 	const struct action *act;
 	int      n_act, i_act;
 	/* the queue */
-	struct { uint64_t launch; uint16_t counter; } q[512];
+	struct { uint64_t launch, woke; uint16_t counter; } q[512];
 	unsigned qn;
 	uint64_t last;                 /* the last launch time released */
 	int      bypass;
+	int      hw;                   /* the card launches: it has the frame at once, and sends
+	                                * it at the launch time with the machine stalled or not */
+	int64_t  card_off;             /* the card's own clock: no set of the system one moves it */
 	unsigned refused;
+	uint64_t woke;                 /* the thread's last wake */
+	uint64_t way_min, way_max;     /* from the wake to the wire, for a queued frame */
 	uint64_t ahead_max;            /* the longest hand-down before a launch time */
 	uint32_t hold;                 /* reac_pacer_launch_queue_stale at the renewal */
 	/* the wire */
@@ -138,18 +145,25 @@ static void queue_run(uint64_t to)
 		for (unsigned i = 1; i < M.qn; i++)
 			if (M.q[i].launch < M.q[k].launch)
 				k = i;
-		int64_t due = (int64_t)(M.q[k].launch - DELTA) - M.tai_off;
+		int64_t due = M.hw ? (int64_t)M.q[k].launch - M.card_off
+		                   : (int64_t)(M.q[k].launch - DELTA) - M.tai_off;
 		if (due > (int64_t)to)
 			return;
-		uint64_t t = due > (int64_t)M.now ? (uint64_t)due : M.now;
+		uint64_t t = M.hw || due > (int64_t)M.now ? (uint64_t)due : M.now;
 		uint64_t launch = M.q[k].launch;
+		uint64_t woke = M.q[k].woke;
 		uint16_t counter = M.q[k].counter;
 		M.q[k] = M.q[--M.qn];
-		if (launch < (uint64_t)((int64_t)t + M.tai_off)) {
+		if (!M.hw && launch < (uint64_t)((int64_t)t + M.tai_off)) {
 			M.refused++;             /* it expired while it was queued */
 			continue;
 		}
 		M.last = launch;
+		if (t >= M.mark) {
+			uint64_t way = t - woke;
+			M.way_min = way < M.way_min ? way : M.way_min;
+			M.way_max = way > M.way_max ? way : M.way_max;
+		}
 		wire(t, counter, 0);
 	}
 }
@@ -222,6 +236,7 @@ int __wrap_clock_nanosleep(clockid_t c, int flags, const struct timespec *d, str
 			break;
 		advance(M.now + (left > 50000 ? 50000ull : (uint64_t)left));
 	}
+	M.woke = M.now;
 	return 0;
 }
 
@@ -237,6 +252,7 @@ static ssize_t emit(const uint8_t *f, size_t n, const uint64_t *launch)
 		if (*launch - tai_now() > M.ahead_max)
 			M.ahead_max = *launch - tai_now();
 		M.q[M.qn].launch = *launch;
+		M.q[M.qn].woke = M.woke;
 		M.q[M.qn++].counter = counter;
 	}
 	return (ssize_t)n;
@@ -291,6 +307,7 @@ ssize_t __wrap_recvmsg(int fd, struct msghdr *m, int fl)
 /* ---- one run ---------------------------------------------------------------- */
 
 static char said[8192];
+static int hardware;                   /* the next runs are on a card that launches */
 
 /* The gaps on the wire are judged from 100 ms on: the first lead is the start-up. */
 static void run(const char *name, const struct action *act, int n_act, uint64_t length)
@@ -311,18 +328,21 @@ static void run(const char *name, const struct action *act, int n_act, uint64_t 
 	p->period_ns = reac_pacer_period_ns(fps);
 	p->slot_period_ns = p->period_ns;
 	p->handle->etf_on = 1;
-	p->handle->etf_lead_ns = LEAD_US * 1000u;
+	p->handle->etf_lead_ns = hardware ? reac_etf_hw_launch_ns(LEAD_US) : LEAD_US * 1000u;
+	p->handle->etf_release_ns = hardware ? REAC_ETF_HW_ROOM_NS : REAC_ETF_QDISC_DELTA_NS;
 	struct reac_console_cfg idle = REAC_CONSOLE_CFG_IDLE;
 	reac_master_init(&p->master, us, &idle, fps);
 
 	memset(&M, 0, sizeof M);
 	M.now = T0;
+	M.hw = hardware;
 	M.tai_off = (int64_t)(1700000000ull * SEC);
+	M.card_off = M.tai_off;
 	M.end = T0 + length;
 	M.act = act;
 	M.n_act = n_act;
 	M.mark = T0 + 100 * MS;
-	M.gap_min = UINT64_MAX;
+	M.gap_min = M.way_min = UINT64_MAX;
 	M.p = p;
 	if (reac_pacer_start(p) != 0) {
 		CHK(0, "the pacer thread did not start");
@@ -527,6 +547,53 @@ int main(void)
 		CHK(M.refused <= 1, "%u refused", M.refused);
 		CHK(M.dropped > 0, "the slots given up are counted");
 		CHK(M.launched_last > 2900 * MS, "the cadence goes on");
+	}
+
+	hardware = 1;
+	{
+		/* The same wake, the same moment on the wire: the card may not add latency. */
+		hardware = 0;
+		run("K the kernel launches", NULL, 0, 3 * SEC);
+		uint64_t sw_min = M.way_min, sw_max = M.way_max;
+		hardware = 1;
+		run("K the card launches", NULL, 0, 3 * SEC);
+		printf("  wake to wire: software %llu..%llu ns, hardware %llu..%llu ns\n",
+		       (unsigned long long)sw_min, (unsigned long long)sw_max,
+		       (unsigned long long)M.way_min, (unsigned long long)M.way_max);
+		CHK(sw_max && M.way_min == sw_min && M.way_max == sw_max, "the wire time after the wake "
+		    "differs: software %llu..%llu ns, hardware %llu..%llu ns",
+		    (unsigned long long)sw_min, (unsigned long long)sw_max,
+		    (unsigned long long)M.way_min, (unsigned long long)M.way_max);
+		CHK(M.refused == 0 && M.gap_max <= PERIOD + 1000, "%u refused, the longest gap is "
+		    "%llu ns", M.refused, (unsigned long long)M.gap_max);
+	}
+	{
+		/* Within the launch offset the card has the frames and the wire does not notice. */
+		static const struct action a[] = { { .at = 1 * SEC + 70000, .stall = 1000000 } };
+		run("K stalled for 1 ms", a, 1, 3 * SEC);
+		CHK(M.refused == 0 && M.dropped == 0, "%u refused, %llu given up", M.refused,
+		    (unsigned long long)M.dropped);
+		CHK(M.gap_max <= PERIOD + 1000, "the longest gap is %llu ns",
+		    (unsigned long long)M.gap_max);
+	}
+	{
+		/* The limit: past it the owed slots are given up and counted, by a budget that is
+		 * the launch offset and not the lead (9 slots at 8000 fps, not 19). */
+		static const struct action a[] = { { .at = 1 * SEC + 70000, .stall = 1400000 } };
+		run("K stalled for 1.4 ms", a, 1, 3 * SEC);
+		CHK(M.refused <= 1, "%u refused one by one instead of re-based", M.refused);
+		CHK(M.dropped > 0, "the slots given up are counted");
+		CHK(M.launched_last > 2900 * MS, "the cadence goes on");
+	}
+	{
+		/* The clock set back and right again: launch times resume near now, not one
+		 * software delta away, which would be a longer silence. */
+		static const struct action a[] = { { .at = 1 * SEC, .step = -3 * (int64_t)SEC },
+		                                   { .at = 2 * SEC, .step = 3 * (int64_t)SEC } };
+		run("K set back 3 s and forward", a, 2, 4 * SEC);
+		CHK(M.launched_last > 3900 * MS, "launch times resume");
+		CHK(M.gap_max <= REAC_ETF_HW_ROOM_NS + 2 * PERIOD, "the longest gap is %llu ns",
+		    (unsigned long long)M.gap_max);
 	}
 
 	if (fails) {

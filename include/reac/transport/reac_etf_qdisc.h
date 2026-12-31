@@ -55,6 +55,35 @@
  * can still be sent. */
 #define REAC_ETF_QDISC_DELTA_NS  1250000u
 
+/* THE HARDWARE FORM HAS ITS OWN LAUNCH TIME AND ITS OWN DELTA, AND THEY ARE ONE NUMBER.
+ *
+ * Without offload a frame leaves the machine one delta BEFORE its launch time. With offload
+ * the card holds it until the launch time itself. So the launch time of the hardware form is
+ * the lead less the SOFTWARE delta: a frame is on the wire at the same moment after the wake
+ * in both forms, 1250 us by default. It is computed from REAC_ETF_QDISC_DELTA_NS and is not a
+ * number of its own.
+ *
+ * Its delta is that whole launch time. The qdisc then releases a frame as soon as it is handed
+ * down, and it waits in the card. No release timer of the kernel is left in its way, so a
+ * stall of the machine after the hand-down is not heard while it is shorter than that, about
+ * 1250 us. A longer one is. To cover more, frames would have to leave later.
+ *
+ * The launch queue of the card has to take one launch offset of frames. Its byte queue limit
+ * (/sys/class/net/<nic>/queues/tx-0/byte_queue_limits/limit_min) starts at 0 and adapts to a
+ * few frames; reac_launch.h says what an installer has to set. */
+
+/* The least time before its launch that a frame is handed to the card: more than an ordinary
+ * wake is late (p50 250 us). A shorter launch time is not used, and a launch grid that starts
+ * again on an empty queue starts this far ahead. It does not set when a frame leaves. */
+#define REAC_ETF_HW_ROOM_NS  300000u
+
+/* The hardware form's launch time after the wake, and its delta, in ns, for a lead of
+ * `lead_us`: (lead - REAC_ETF_QDISC_DELTA_NS), which is when the software form sends.
+ *
+ * Returns 0 when that is under REAC_ETF_HW_ROOM_NS, or the lead is outside the pacer's bounds:
+ * the software form is the one to use. */
+uint32_t reac_etf_hw_launch_ns(unsigned lead_us);
+
 /* CLOCK_TAI as the qdisc reads it off the wire message. Spelled as the number the
  * golden buffer carries rather than as the <time.h> macro, because this is a
  * PROTOCOL field: a header whose CLOCK_TAI moved would silently change the bytes. */
@@ -75,6 +104,10 @@
  * which the map sends to class 0, and every other priority goes to class 1 on the
  * remaining queues. So the launch-time queue carries only stamped frames.
  *
+ * A pacer on a VLAN carries priority 0. Its frames are timed by the VLAN's own software etf,
+ * and on the card below they go to class 1, past the launch-time queue. So a VLAN's frames
+ * leave at the same moment whatever form the card has, and whichever of the two came first.
+ *
  * Every number here is a PROTOCOL field, read off what iproute2 6.17.0 sends for
  *
  *   tc qdisc add dev X root handle 100: mqprio num_tc 2 \
@@ -82,7 +115,7 @@
  *   tc qdisc add dev X parent 100:1 etf clockid CLOCK_TAI delta 300000 offload skip_sock_check
  *
  * (tests/test_reac_etf_qdisc.c holds both captures byte for byte). */
-#define REAC_ETF_QDISC_PRIO            3u           /* the pacer socket's SO_PRIORITY */
+#define REAC_ETF_QDISC_PRIO            3u           /* the pacer socket's SO_PRIORITY on a card */
 #define REAC_ETF_QDISC_MQPRIO_HANDLE   0x01000000u  /* 100: */
 #define REAC_ETF_QDISC_OFFLOAD_PARENT  0x01000001u  /* 100:1, class 0's queue */
 #define REAC_ETF_QDISC_FLAG_OFFLOAD    0x2u         /* TC_ETF_OFFLOAD_ON */
@@ -155,7 +188,8 @@ int reac_etf_qdisc_install(int ifindex, uint32_t delta_ns);
 
 /* The hardware-launch form on `ifindex`: whatever root is there removed, the mqprio
  * root added, then `etf clockid CLOCK_TAI delta <delta_ns> offload skip_sock_check` on
- * REAC_ETF_QDISC_OFFLOAD_PARENT. `delta_ns` of 0 means REAC_ETF_QDISC_DELTA_NS.
+ * REAC_ETF_QDISC_OFFLOAD_PARENT. `delta_ns` of 0 means the hardware form's own for the
+ * default lead (reac_etf_hw_launch_ns), never the software form's.
  *
  * All or nothing: when the etf half is refused (-EOPNOTSUPP from a device with no
  * launch-time engine, a veth among them), the mqprio root it added is removed again,
