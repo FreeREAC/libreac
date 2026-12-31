@@ -180,19 +180,28 @@ anywhere in that tree** — it is a round margin over expected scheduler latenes
 from the soak this pacer actually ran, and is spelled in microseconds because a millisecond knob
 cannot express the difference the comparative run is being asked to resolve.
 
-**With hardware launch the same lead is divided in another way.** The card sends at the launch time
-itself, not one `delta` before it. So the pacer stamps each frame 300 µs earlier, and `delta` covers
-the whole way from the wake to that time: the kernel passes the frame to the card at once.
+**With hardware launch a frame leaves at the same moment, and no later.** The card sends at the launch
+time itself, not one `delta` before it. So the pacer stamps each frame one software `delta` earlier:
+the launch time is lead − `REAC_ETF_QDISC_DELTA_NS`, which is when the software form releases it.
+`reac_etf_hw_launch_ns` computes it from that constant, so the two cannot drift apart. The offload's
+own `delta` is the whole way from the wake to that time: the kernel passes the frame to the card at
+once.
 
 | | software | hardware |
 |---|---|---|
-| launch time, after the wake | 2500 µs | 2200 µs |
-| `delta` | 1250 µs | 2200 µs |
-| the frame leaves, after the wake | 1250 µs | 2200 µs |
-| default catch-up budget at 8000 fps | 19 slots | 16 slots |
+| launch time, after the wake | 2500 µs | 1250 µs |
+| `delta` | 1250 µs | 1250 µs |
+| the frame leaves, after the wake | 1250 µs | 1250 µs |
+| default catch-up budget at 8000 fps | 19 slots | 9 slots |
 
-The figures are for the default lead; `reac_etf_hw_launch_ns` gives the launch time for another.
-A lead under 600 µs has no room for this form, and gets the software one.
+The figures are for the default lead. A lead under 1550 µs leaves less than 300 µs
+(`REAC_ETF_HW_ROOM_NS`) between the wake and the launch time, so it has no room for this form and
+gets the software one.
+
+**What it covers.** Once a frame is handed down, the card has it, and a stall of the machine does not
+move it. That covers a stall of about 1250 µs and no more. After a longer one the launch times have
+passed: the missed slots are given up and counted. To cover more, each frame would have to leave
+later, and that is latency.
 
 A lead is buffered audio: it is latency, and it must stay far inside the TX ring's ~250 ms cap.
 
@@ -321,7 +330,7 @@ at the launch time. The library chooses this form by itself, and there is no opt
 
     tc qdisc add dev <nic> root handle 100: mqprio num_tc 2 \
         map 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 queues 1@0 3@1 hw 0
-    tc qdisc add dev <nic> parent 100:1 etf clockid CLOCK_TAI delta 2200000 offload skip_sock_check
+    tc qdisc add dev <nic> parent 100:1 etf clockid CLOCK_TAI delta 1250000 offload skip_sock_check
 
 The pacer's socket carries its own priority (`SO_PRIORITY` 3), which the map sends to traffic
 class 0: hardware queue 0, the only queue with a launch-time qdisc. Everything else on the NIC
@@ -350,7 +359,7 @@ starts again. The pacer reads the form once, when it opens.
 - *Align the PHC to `CLOCK_TAI` before the program starts, and after that only slew it.* `phc2sys`
   does it, or `ptp4l` where it owns the PHC. To step the PHC of an i226 with launch-time offload on
   can hang the card.
-- *Give the launch queue room for one launch offset of frames*: at least 30000 bytes at the default
+- *Give the launch queue room for one launch offset of frames*: at least 18000 bytes at the default
   lead in `/sys/class/net/<nic>/queues/tx-0/byte_queue_limits/limit_min`. The kernel's own limit
   adapts to a smooth stream and gets smaller. The frames above it wait in the kernel, and a
   stall of the machine makes those late. The journal line says so when the file has less.
@@ -361,7 +370,7 @@ needed: the frame's priority and its launch time reach an etf queue on the card 
 card belongs to every program that sends through it, and to install it interrupts all of them.
 While the card below has this form for another program, the frames of a VLAN with the software form
 go into its launch queue too, because they carry the same priority. They leave at their own launch
-time, 2500 µs after the wake.
+time, 2500 µs after the wake, which is 1250 µs later than without it.
 
 ### Acceptance: hardware stamps are the instrument of record
 
@@ -399,7 +408,7 @@ across arms**:
   the table above were measured with the qdisc put there by hand.
 - **The tables are software ETF.** Their NICs have no PTP hardware clock and no ETF offload, so
   every figure there is about the kernel's hrtimer release.
-- **Hardware launch at 2200 µs, with the launch queue's limit raised, has not been measured on a
+- **Hardware launch at 1250 µs, with the launch queue's limit raised, has not been measured on a
   card.** The tests run the choice against a played kernel, and the pacer against a played answer.
 - **When the system clock is set under hardware launch**, the PHC and `CLOCK_TAI` are apart until
   the PHC follows. What the card does with the frames in between has not been measured.
