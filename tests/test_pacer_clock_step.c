@@ -20,7 +20,8 @@
  * renewed, and a renewal that answers another hold. D set forward. E set back twice.
  * F set back by less than a lead. G a live rate change: the launch grid takes the new
  * pace, with the clock left alone and with the queue on hold. H set back while the daemon
- * forbids the way past the queue. */
+ * forbids the way past the queue. I the machine stalls: neither the thread nor the
+ * queue's release timer runs. J the thread alone is late, and the queue goes on. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -40,6 +41,7 @@
 #include <reac/transport/reac_etf_qdisc.h>
 #include <reac/transport/reac_pacer.h>
 
+#include "reac_etf.h"
 #include "reac_handle_priv.h"
 
 static int fails;
@@ -51,7 +53,7 @@ static const char *arm = "?";
 
 #define MS       1000000ull
 #define SEC      1000000000ull
-#define LEAD_US  2500u
+#define LEAD_US  REAC_ETF_LEAD_US_DEFAULT
 #define DELTA    ((uint64_t)REAC_ETF_QDISC_DELTA_NS)
 #define SEND_NS  15000u            /* what one slot's work costs */
 #define T0       (100 * SEC)       /* the monotonic clock at the start of a run */
@@ -67,6 +69,8 @@ struct action {
 	int      rate_hz;              /* a live rate change is asked for */
 	int      renew;                /* the queue is replaced and the pacer told: RENEW_* */
 	int      bypass;               /* the daemon: NOT_PAST the queue, or PAST again */
+	uint64_t stall;                /* nothing on the machine runs for this long */
+	uint64_t late;                 /* the pacing thread alone does not */
 };
 
 static struct {
@@ -82,6 +86,7 @@ static struct {
 	uint64_t last;                 /* the last launch time released */
 	int      bypass;
 	unsigned refused;
+	uint64_t ahead_max;            /* the longest hand-down before a launch time */
 	uint32_t hold;                 /* reac_pacer_launch_queue_stale at the renewal */
 	/* the wire */
 	uint64_t frames, wire_last, gap_max, gap_max_at;
@@ -91,6 +96,7 @@ static struct {
 	uint64_t old_at;
 	uint64_t direct_then;          /* `direct` when the daemon last spoke */
 	uint64_t direct, launched, launched_last, direct_last;
+	uint64_t dropped;              /* slots the pacer says it gave up */
 	uint64_t mark;                 /* gaps are judged from here on */
 } M;
 
@@ -152,6 +158,11 @@ static void act_run(void)
 {
 	const struct action *a = &M.act[M.i_act++];
 	M.tai_off += a->step;
+	M.now += a->stall;
+	if (a->late) {
+		queue_run(M.now + a->late);
+		M.now += a->late;
+	}
 	if (a->bypass) {
 		reac_pacer_launch_queue_bypass(M.p, a->bypass == PAST);
 		M.direct_then = M.direct;
@@ -223,6 +234,8 @@ static ssize_t emit(const uint8_t *f, size_t n, const uint64_t *launch)
 	} else if (!launch || *launch < tai_now() || *launch < M.last || M.qn >= 512) {
 		M.refused++;
 	} else {
+		if (*launch - tai_now() > M.ahead_max)
+			M.ahead_max = *launch - tai_now();
 		M.q[M.qn].launch = *launch;
 		M.q[M.qn++].counter = counter;
 	}
@@ -297,7 +310,6 @@ static void run(const char *name, const struct action *act, int n_act, uint64_t 
 	p->cpu = -1;
 	p->period_ns = reac_pacer_period_ns(fps);
 	p->slot_period_ns = p->period_ns;
-	p->catchup_max_slots = 8;
 	p->handle->etf_on = 1;
 	p->handle->etf_lead_ns = LEAD_US * 1000u;
 	struct reac_console_cfg idle = REAC_CONSOLE_CFG_IDLE;
@@ -324,6 +336,7 @@ static void run(const char *name, const struct action *act, int n_act, uint64_t 
 		reac_pacer_log_drain(p, o);
 		fclose(o);
 	}
+	M.dropped = atomic_load_explicit(&p->slots_dropped, memory_order_relaxed);
 	M.p = NULL;
 	printf("  %-34s %6llu frames, gap %5llu..%-10llu ns, %u behind the count, %u refused, "
 	       "%llu sent directly\n", name, (unsigned long long)M.frames,
@@ -334,8 +347,10 @@ static void run(const char *name, const struct action *act, int n_act, uint64_t 
 }
 
 #define PERIOD 125000ull
-/* What one lead holds: the frames that are in the queue when the clock is set. */
-#define LEAD_SLOTS (LEAD_US * 1000ull / PERIOD)
+/* The frames that are in the queue when the clock is set: one goes in a lead before its
+ * launch time and leaves a delta before it. The span is no whole number of slots, so
+ * one more can be part way at each end. */
+#define LEAD_SLOTS ((LEAD_US * 1000ull - DELTA) / PERIOD + 2)
 
 int main(void)
 {
@@ -343,8 +358,11 @@ int main(void)
 
 	run("A control", NULL, 0, 6 * SEC);
 	CHK(M.frames >= 47970, "%llu frames in 6 s", (unsigned long long)M.frames);
+	const uint64_t undisturbed = M.frames;
 	CHK(M.gap_max <= PERIOD + 1000, "the longest gap is %llu ns", (unsigned long long)M.gap_max);
 	CHK(M.old == 0 && M.refused == 0 && M.direct == 0, "every frame is launched, in order");
+	CHK(M.ahead_max <= 2500000, "a frame waits %llu ns for its launch time: latency",
+	    (unsigned long long)M.ahead_max);
 	CHK(!strstr(said, "system clock"), "nothing is said about the clock: %s", said);
 
 	{
@@ -354,7 +372,7 @@ int main(void)
 		run("B back 3 s", a, 1, 6 * SEC);
 		CHK(M.gap_max <= 2 * PERIOD + 50000, "the longest gap is %llu ns, at %llu ms",
 		    (unsigned long long)M.gap_max, (unsigned long long)(M.gap_max_at / MS));
-		CHK(M.frames >= 47970 && M.frames <= 47990, "%llu frames in 6 s",
+		CHK(M.frames >= 47970 && M.frames <= undisturbed + 8, "%llu frames in 6 s",
 		    (unsigned long long)M.frames);
 		CHK(M.old >= LEAD_SLOTS - 3 && M.old <= LEAD_SLOTS, "%u old frames", M.old);
 		CHK(M.old_at < 4 * SEC + 5 * MS, "the last one at %llu ms",
@@ -472,6 +490,43 @@ int main(void)
 		CHK(M.direct_then > 3900 && M.old == 0, "%llu before it, %u old",
 		    (unsigned long long)M.direct_then, M.old);
 		CHK(M.launched_last > 2900 * MS, "launch times are used again");
+	}
+
+	{
+		/* The longest stall that costs nothing. The frames go out late, and all go out. */
+		static const struct action a[] = { { .at = 1 * SEC + 70000, .stall = 1200000 } };
+		run("I stalled for 1.2 ms", a, 1, 3 * SEC);
+		CHK(M.refused == 0, "%u frames lost", M.refused);
+		CHK(M.old == 0, "%u old frames", M.old);
+		CHK(M.gap_max <= 1200000 + 2 * PERIOD, "the longest gap is %llu ns",
+		    (unsigned long long)M.gap_max);
+		CHK(M.frames >= 23975, "%llu frames in 3 s", (unsigned long long)M.frames);
+	}
+	{
+		/* The limit: a longer stall does lose what it passes, so the arm above can. */
+		static const struct action a[] = { { .at = 1 * SEC + 70000, .stall = 3 * MS } };
+		run("I stalled for 3 ms", a, 1, 3 * SEC);
+		CHK(M.refused > 0 && M.refused <= LEAD_SLOTS, "%u frames lost", M.refused);
+		CHK(M.launched_last > 2900 * MS, "the cadence goes on");
+	}
+	{
+		/* Late by more than (lead - delta): handed down inside delta, the queue sends it
+		 * at once. Every slot is still sent, so the grid must not be re-based. */
+		static const struct action a[] = { { .at = 1 * SEC + 70000, .late = 2 * MS } };
+		run("J the thread is 2 ms late", a, 1, 3 * SEC);
+		CHK(M.refused == 0, "%u refused", M.refused);
+		CHK(M.dropped == 0, "%llu slots given up", (unsigned long long)M.dropped);
+		CHK(M.frames >= 23975, "%llu frames in 3 s", (unsigned long long)M.frames);
+		CHK(M.gap_max <= 2 * MS - (LEAD_US * 1000ull - DELTA) + 3 * PERIOD,
+		    "the longest gap is %llu ns", (unsigned long long)M.gap_max);
+	}
+	{
+		/* Past the whole lead the launch times are over: re-based, not refused one by one. */
+		static const struct action a[] = { { .at = 1 * SEC + 70000, .late = 4 * MS } };
+		run("J the thread is 4 ms late", a, 1, 3 * SEC);
+		CHK(M.refused <= 1, "%u refused", M.refused);
+		CHK(M.dropped > 0, "the slots given up are counted");
+		CHK(M.launched_last > 2900 * MS, "the cadence goes on");
 	}
 
 	if (fails) {

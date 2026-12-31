@@ -16,7 +16,7 @@ set of counters; what differs is **who decides the instant a frame leaves the ma
 
 **The daemon installs the qdisc; nobody types a `tc` line on a rig.** The backend and the
 qdisc are one setting, and the app that owns a setting owns its configuration. reac-pw puts
-`etf clockid CLOCK_TAI delta 300000 skip_sock_check` on the device it binds when the backend
+`etf clockid CLOCK_TAI delta 1250000 skip_sock_check` on the device it binds when the backend
 is `etf`, removes a **leftover** etf root when the backend is `thread`, and takes away what it
 installed on a clean exit. It does that over rtnetlink from C — no `tc` subprocess. The manual
 commands further down are the debugging path, not the operating procedure.
@@ -59,12 +59,12 @@ in step) moves neither. A set does:
 
 | the clock is set | what the pacer does | what the wire sees |
 |---|---|---|
-| forward | re-bases the grid; the queued frames have expired and the queue drops them | one lead without frames |
+| forward | re-bases the grid; the queued frames have expired and the queue drops them | the lead less `delta` without frames |
 | back by less than a lead | waits | a gap as long as the step; nothing lost, nothing out of order |
 | back by more | sends past the queue (`PACKET_QDISC_BYPASS`) and times its own frames until launch times are valid again | the cadence goes on; the counter jumps over the frames in the queue |
 
-The queue still holds the frames of one lead, and nothing without `CAP_NET_ADMIN` can take them
-out. When the clock has caught up they leave, once and in the cadence, with the counter, the audio
+The queue still holds the frames of the lead less `delta` (about 10 at 8000 fps), and nothing
+without `CAP_NET_ADMIN` can take them out. When the clock has caught up they leave, once and in the cadence, with the counter, the audio
 and the control block they were given before the clock was set, and the launch grid goes on behind
 them. That is not harmless: a head-amp record among them puts its old value back on the box, and
 the master asserts a value once. So whoever put the queue on the device replaces it, which drops
@@ -76,7 +76,7 @@ silent does not hold it back: with the drop on, ten of ten frames sent this way 
 none of those sent through the queue. A daemon with such a drop forbids the way past the queue
 before it installs the drop, with `reac_pacer_launch_queue_bypass(p, 0)`.
 
-Measured on Linux 7.3.10 with a software etf queue on a veth pair, 8000 fps, the clock set back by
+Measured on Linux 7.3.10 with a software etf queue (`delta` 300 µs) on a veth pair, 8000 fps, the clock set back by
 3 s: without this the wire is silent for 3 s; with it no 250 ms window is short of frames, 18 old
 frames leave when the clock has caught up, and none when the queue is replaced. What a stagebox
 makes of those 18 is not measured, and neither is the hardware launch, where the NIC's own clock
@@ -147,13 +147,34 @@ exactly as wrong as late, so it is deliberately not set.
 How far ahead of a frame's launch time the thread hands it down. It is applied to the **wake**, not
 to the stamp: the thread sleeps to `launch − lead`, submits, and the kernel owns the instant.
 
-    the thread's worst wake tail   2000 µs   MEASURED, this pacer's 30-minute soak
-                                             (p50 250, p90 500, p95 750, worst 2000)
-    the qdisc's own `delta`         300 µs   proven on the repacer's ports
-                                             (80 µs held on one port and was audibly
-                                              marginal on another)
+    the qdisc's own `delta`        1250 µs   how late the release may run before a
+                                             frame is lost
+    the thread, on the beat        1250 µs   the rest (this pacer's 30-minute soak: p50 250,
+                                             p90 500, p95 750, worst 2000)
                                    -------
     REACPW_PACER_LEAD_US default   2500 µs
+
+**What `delta` bounds.** The qdisc (`net/sched/sch_etf.c`) sets its timer one `delta` before a
+frame's launch time, and drops the frame if the timer runs after the launch time. So `delta` is how
+late the release may run before a frame is lost; each loss is counted in the qdisc's `dropped` and
+`overlimits`. It is not a limit on how near to its launch time a frame may be handed down: a frame
+that arrives inside `delta` is released at once. The qdisc refuses it only when the launch time has
+passed, or is earlier than the last one it released.
+
+**It divides the lead and does not lengthen it.** Without hardware launch a frame leaves the
+machine one `delta` before its launch time, so a larger `delta` in the same lead adds no latency.
+It takes from the thread's half instead:
+
+| the thread is late by | what the wire shows |
+|---|---|
+| up to lead − `delta` | nothing |
+| more, up to one slot less than the lead | a gap, then the owed frames in a burst; none is lost |
+| more than that | the launch grid is re-based and the missed slots are given up and counted |
+
+The catch-up budget follows the same limit: by default it is the lead in slots, less one for the
+hand-down itself (19 slots at 8000 fps). When the whole machine stalls, the release timer stops as
+well, and a stall longer than `delta` loses the queued frames whose launch time it passes. The gap
+on the wire is there either way: only a machine that does not stall removes it.
 
 `reac_repacer`'s own default is 4 ms (`--etf-lead-ms`). **No measurement justifies that number
 anywhere in that tree** — it is a round margin over expected scheduler lateness. Ours is derived
@@ -168,7 +189,7 @@ On every start, for the device it binds:
 
 | backend | what reac-pw does to the device's root qdisc |
 |---|---|
-| `etf` (default) | del, then add `etf clockid CLOCK_TAI delta 300000 skip_sock_check` |
+| `etf` (default) | del, then add `etf clockid CLOCK_TAI delta 1250000 skip_sock_check` |
 | `thread` | remove a **leftover** `etf` root, if one is there; leave anything else alone |
 
 and on a clean exit it removes exactly what it installed, verified by a netlink read-back
@@ -207,9 +228,9 @@ hardware-launch arm needs a different NIC — see the next section. A `noqueue` 
 precisely the silent-no-op condition above: the ETF backend refuses on it, by code, until a
 qdisc is attached.
 
-Per device (`delta` is the 300 µs proven on the repacer's ports):
+Per device (`delta` is the one the daemon installs, see *The lead*):
 
-    sudo tc qdisc replace dev <dev> root etf clockid CLOCK_TAI delta 300000 skip_sock_check
+    sudo tc qdisc replace dev <dev> root etf clockid CLOCK_TAI delta 1250000 skip_sock_check
     tc qdisc show dev <dev>              # must print `qdisc etf`, not `noqueue`
 
 To undo, restoring the device to what it was:
@@ -232,7 +253,7 @@ hardware clock. There `etf` is attached per TX queue under an `mq` root, and `of
 launch into the NIC:
 
     sudo tc qdisc replace dev <nic> root handle 100 mq
-    sudo tc qdisc replace dev <nic> parent 100:1 etf clockid CLOCK_TAI delta 300000 offload
+    sudo tc qdisc replace dev <nic> parent 100:1 etf clockid CLOCK_TAI delta 1250000 offload
     tc qdisc show dev <nic> | grep etf
 
 The backend's probe accepts an etf qdisc found **anywhere** on the device, not only at the root, so
@@ -255,7 +276,7 @@ operator's action. It pauses and asks for each arm to be put in place.
 To put a machine on the ETF arm for its window:
 
     sudo modprobe sch_etf
-    sudo tc qdisc replace dev <dev> root etf clockid CLOCK_TAI delta 300000 skip_sock_check
+    sudo tc qdisc replace dev <dev> root etf clockid CLOCK_TAI delta 1250000 skip_sock_check
     tc qdisc show dev <dev>                            # confirm `etf`, not `noqueue`
     REACPW_PACER=etf REACPW_PACER_LEAD_US=2500 <the daemon's usual start>
 
@@ -315,7 +336,7 @@ condition failed. The health line names the backend in use: hardware launch time
 or wake (the thread).
 
 **`delta` and the lead are re-measured** for this form. Both present values come from a thread's
-wake tail and a software qdisc, and neither term means the same thing once the NIC owns the
+wake tail, for the thread and for a software qdisc's timer, and neither term means the same thing once the NIC owns the
 instant.
 
 ### Acceptance: hardware stamps are the instrument of record
@@ -359,5 +380,6 @@ across arms**:
 - **No veth arm of `tools/etf-veth-probe.sh` has run.** It submits a burst with launch times and
   requires it to ARRIVE as a grid, with an unstamped burst as its control; it needs iproute2 and
   `CAP_NET_ADMIN`.
-- The 2500 µs lead's two terms are each measured, but **the sum has never been swept**; the
-  comparative run is where a shorter lead gets tried.
+- **The split of the 2500 µs lead has never been swept**; the comparative run is where another
+  `delta` or a shorter lead gets tried.
+- **How a box sounds when a stall's frames arrive late and complete** has not been listened to.

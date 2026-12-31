@@ -1,3 +1,13 @@
+libreac (1.14.1) unstable; urgency=medium
+
+  * A stall of the machine of up to 1250 us sends the queued REAC frames late
+    instead of losing them; before, one over 300 us lost them. No latency is
+    added (#155).
+  * By default the pacer catches up over the whole lead: 19 slots at 8000 fps.
+  * reac-pw 1.0.48 is built with these values; an older one keeps its own.
+
+ -- Pau Aliagas <linuxnow@gmail.com>  Thu, 31 Dec 2026 14:50:00 +0100
+
 libreac (1.14.0) unstable; urgency=medium
 
   * Building and decoding a frame take the size of the caller's buffer. One
