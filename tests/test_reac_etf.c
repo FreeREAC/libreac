@@ -304,8 +304,8 @@ static void test_lead_bounds(void)
 }
 
 /* ---- the catch-up budget: the lead in whole slots, less one ----------------- */
-/* The hardware form's launch time after the wake: 300 us before the end of the lead, and
- * no hardware form (0) for a lead that leaves less than an ordinary wake. */
+/* The hardware form's launch time after the wake: the lead less the software delta, and no
+ * hardware form (0) for a lead that leaves less than 300 us. */
 static void test_hw_launch_offset(void)
 {
 	static const struct { unsigned lead_us; uint32_t want; } row[] = {

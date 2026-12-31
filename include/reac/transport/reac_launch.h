@@ -30,7 +30,8 @@
  *     step the clock of a card with launch-time offload can hang the card;
  *   - keep the launch queue able to hold one launch offset of frames: at the default lead at
  *     least 18000 bytes in /sys/class/net/<nic>/queues/tx-0/byte_queue_limits/limit_min.
- *     Below that the frames of a stall wait in the kernel, not in the card. The line above says so when it is less.
+ *     Below that the frames of a stall wait in the kernel, not in the card. The line on stderr
+ *     says so when it is less.
  *
  * WHO: one thread, the one that opens and closes pacers, never the pacer's own. Each call
  * waits for the kernel, and needs CAP_NET_ADMIN to change anything. */
@@ -57,10 +58,9 @@ struct reac_launch {
  * and touches nothing else.
  *
  * Returns 0 when the interface is ready, or -errno: -EINVAL without `q` or a name, -ENODEV
- * for no such interface, -EIO when
- * the kernel's answer could not be read, or what it answered (reac_etf_qdisc_fix has the cure). It
- * has been said on stderr. A failed install is not fatal: the pacer finds no etf and falls
- * back to the thread backend.
+ * for no such interface, -EIO when the kernel's answer could not be read, or what it answered
+ * (reac_etf_qdisc_fix has the cure). It has been said on stderr. A failed install is not fatal:
+ * the pacer finds no etf and falls back to the thread backend.
  *
  * `q->installed` is set only by an install that was read back. When the removal of our own
  * etf fails, `q` still holds it, so that reac_launch_release tries again. */
