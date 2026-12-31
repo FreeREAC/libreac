@@ -480,7 +480,7 @@ transport: libreac-transport.a
 # 802.1Q tag). Absent, the test prints CORPUS ARM NOT RUN rather than passing quietly.
 REAC_TAP_CAPTURE ?=
 
-test-transport: tests/test_pacer_hw_launch.c tests/test_ring_door.c tests/test_slave_audio_in_every_frame.c tests/test_pacer_clock_step.c tests/test_slave_identity_reply.c tests/slave_identity_golden.inc tests/test_frame_ring_init.c tests/test_tap.c tests/test_rx_twin.c tests/test_rx_spoof.c tests/test_peer_binding.c tests/test_headamp_per_box.c tests/test_topo_hears_vlans.c tests/test_etf_qdisc_stats.c tests/test_etf_qdisc_offload.c tests/test_ifscan_physical.c tests/test_rx_ppm_seq.c tests/test_pacer_clock_ppm.c tests/netns_veth.h libreac-transport.a libreac.a
+test-transport: tests/test_reac_launch.c tests/test_pacer_hw_launch.c tests/test_ring_door.c tests/test_slave_audio_in_every_frame.c tests/test_pacer_clock_step.c tests/test_slave_identity_reply.c tests/slave_identity_golden.inc tests/test_frame_ring_init.c tests/test_tap.c tests/test_rx_twin.c tests/test_rx_spoof.c tests/test_peer_binding.c tests/test_headamp_per_box.c tests/test_topo_hears_vlans.c tests/test_etf_qdisc_stats.c tests/test_etf_qdisc_offload.c tests/test_ifscan_physical.c tests/test_rx_ppm_seq.c tests/test_pacer_clock_ppm.c tests/netns_veth.h libreac-transport.a libreac.a
 	# THE SLAVE ANSWERS THE DESK'S IDENTITY POLL INSIDE THE BOX'S OWN BOUND (W5 on OHRCA).
 	# Replayed from an M-5000 courting our slave and the same desk courting a real S-1608:
 	# every identity RQ1 the box holds an answer for is answered within the real box's
@@ -573,6 +573,13 @@ test-transport: tests/test_pacer_hw_launch.c tests/test_ring_door.c tests/test_s
 	    -lm -lpthread $(foreach f,reac_etf_qdisc_offloaded reac_etf_qdisc_state reac_etf_tai_offset,-Wl,--wrap=$(f)) \
 	    -o test_pacer_hw_launch
 	$(RUN_TEST) ./test_pacer_hw_launch
+	$(CC) $(CFLAGS) $(INC) -Itransport/src tests/test_reac_launch.c libreac-transport.a libreac.a \
+	    -lm -lpthread $(foreach f,if_nametoindex if_indextoname fopen reac_phc_read \
+	    reac_pacer_lead_us_resolve reac_pacer_launch_queue_stale reac_pacer_launch_queue_renewed \
+	    reac_etf_qdisc_install reac_etf_qdisc_install_offload reac_etf_qdisc_offloaded \
+	    reac_etf_qdisc_state reac_etf_qdisc_remove,-Wl,--wrap=$(f)) \
+	    -o test_reac_launch
+	$(RUN_TEST) ./test_reac_launch
 	# A NON-FINITE PPM ESTIMATE IS NOT PUBLISHED: update_ppm (static: the test compiles reac_rx.c
 	# into itself) must not bump ppm_seq for inf/NaN; and the graph clock's ppm_milli cast
 	# saturates like update_ppm's. Run with CFLAGS=-fsanitize=undefined,float-cast-overflow to see the cast.

@@ -16,6 +16,7 @@ test_reac
 test_segment_refusal
 test_pacer_clock_step
 test_pacer_hw_launch
+test_reac_launch
 test_frame_ring_init
 test_pacer_clock_ppm
 test_rx_ppm_seq
