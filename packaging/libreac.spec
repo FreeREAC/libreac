@@ -159,7 +159,7 @@ install -Dm0755 fake_box %{buildroot}%{_libexecdir}/libreac/tests/fake_box
 # and shipped without one assertion ever running -- the tests were not even in
 # the tarball. LIBREAC_SHARED_DIR points tests/conformance-soname.sh at the shared objects built
 # above, so the SONAME the packages ship is read with readelf before they are made.
-LIBREAC_SHARED_DIR="$PWD" make test
+LIBREAC_SHARED_DIR="$PWD" make test OPENMIXER_DOTGITHUB=none
 
 %files
 %license LICENSE

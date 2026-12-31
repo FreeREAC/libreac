@@ -7,7 +7,8 @@
 # is 1 for good (owner ruling 2026-12-03, spec 2026-12-03-soname-1): libreac.so.1 and
 # libreac-transport.so.1, the real files keeping the version. rpm and dpkg cannot read a header, so
 # packaging/libreac.spec and debian/ carry copies, which must say so:
-#   ARM 1  the spec's Version and the top of debian/changelog equal the header's version;
+#   ARM 1  the version sites of version-sites.txt (the three LIBREAC_VERSION_ numbers of the header, the spec's
+#          Version and the top of debian/changelog) name one version, read by the shared version-sites check;
 #   ARM 2  the spec's %global sover equals LIBREAC_SOVERSION, it links libreac.so with the soname
 #          libreac.so.%{sover} and ships that link; debian/rules reads SOVERSION from the header and
 #          links with it; debian/control's library package is libreac<sover>, with its
@@ -25,6 +26,9 @@
 #          size of the caller's buffer, in the same two places;
 #   ARM 8  libreac refuses the reac-aes67 built before that too, in the same two places.
 # What the linker wrote is read by tests/conformance-soname.sh.
+# OPENMIXER_DOTGITHUB names the checkout of the shared rules that holds that check; `none` is what the spec's %check and
+# debian/rules say, because a package build has no such checkout: ARM 1 is then not judged and says so (CI judged it).
+# Unset, or a directory that is not there, stays an offence.
 # It walks files, not `git ls-files`, so it also runs from the source tarball (%check). It carries a
 # planted good/bad pair, so it cannot pass (or fail) vacuously.
 #
@@ -36,17 +40,6 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 check() {
 	t=$1 bad=0
 	hdr=$t/include/reac/reac.h spec=$t/packaging/libreac.spec
-	ver=$(awk '/^#define LIBREAC_VERSION_(MAJOR|MINOR|PATCH)/ { v = v (v == "" ? "" : ".") $3 } END { print v }' "$hdr")
-	if [ -z "$ver" ]; then
-		echo "  could not read the version from include/reac/reac.h"
-		return 1
-	fi
-	spec_ver=$(sed -n 's/^Version: *//p' "$spec")
-	deb_ver=$(sed -n '1s/^[^ ]* (\([^)]*\)).*/\1/p' "$t/debian/changelog")
-	# A run not at a release tag stamps the top entry: build-deb.yml's dry run and staged snapshot are
-	# <version>+git<time>.<sha> (above the release), its bootstrap package <version>~git<time>.<sha>
-	# (below it). The release version is before either stamp.
-	deb_ver=${deb_ver%%[+~]git*}
 	sover=$(awk '/^#define LIBREAC_SOVERSION / { print $3 }' "$hdr")
 	spec_sover=$(sed -n 's/^%global sover *//p' "$spec")
 	deb_lib=$(sed -n 's/^Package: libreac\([0-9][0-9.]*\)$/\1/p' "$t/debian/control")
@@ -63,8 +56,13 @@ check() {
 	aes_con=$(sed -n '1,/^%description$/{s/^Conflicts: *reac-aes67 < \([0-9.]*\)$/\1/p}' "$spec")
 	aes_brk=$(sed -n '/^Package: libreac[0-9]/,/^$/{s/^Breaks:.*[ ,]reac-aes67 (<< \([0-9.]*\)).*/\1/p}' "$t/debian/control")
 
-	[ "$spec_ver" = "$ver" ] || { echo "  ARM 1: the spec says Version $spec_ver, reac.h says $ver"; bad=1; }
-	[ "$deb_ver" = "$ver" ] || { echo "  ARM 1: debian/changelog says $deb_ver, reac.h says $ver"; bad=1; }
+	if [ "${OPENMIXER_DOTGITHUB:-}" = none ]; then
+		echo "  ARM 1: the version sites are not judged: a package build has no checkout of Open-Mixer/.github; CI judged them"
+	elif [ -d "${OPENMIXER_DOTGITHUB:-}" ]; then   # version-sites.txt: the list a version raise moves, read by the shared action's script
+		vs=$(sh "$OPENMIXER_DOTGITHUB/.github/actions/version-sites/check.sh" "$t" 2>&1) || { echo "  ARM 1: $vs"; bad=1; }
+	else
+		echo "  ARM 1: OPENMIXER_DOTGITHUB (a checkout of Open-Mixer/.github at openmixer-v1) is not set: the version sites cannot be read"; bad=1
+	fi
 	[ "$sover" = 1 ] || { echo "  ARM 2: reac.h defines LIBREAC_SOVERSION '${sover:-nothing}', the ruling is 1"; bad=1; }
 	[ "$spec_sover" = "$sover" ] || { echo "  ARM 2: the spec's %global sover is '${spec_sover:-missing}', reac.h says $sover"; bad=1; }
 	grep -q -- '-soname,libreac\.so\.%{sover} ' "$spec" || { echo "  ARM 2: the spec's libreac soname is not libreac.so.%{sover}"; bad=1; }
@@ -107,6 +105,7 @@ trap 'rm -rf "$P"' EXIT
 plant() { # <name>: a copy of the files the arms read
 	mkdir -p "$P/$1/include/reac" "$P/$1/packaging" "$P/$1/debian"
 	cp "$ROOT/include/reac/reac.h" "$P/$1/include/reac/"
+	cp "$ROOT/version-sites.txt" "$P/$1/"
 	cp "$ROOT/packaging/libreac.spec" "$P/$1/packaging/"
 	cp "$ROOT/debian/changelog" "$ROOT/debian/control" "$ROOT/debian/rules" "$P/$1/debian/"
 	cp "$ROOT"/debian/*.install "$P/$1/debian/"
@@ -132,7 +131,7 @@ done
 # ...and a stamp does not hide a drifted version under it.
 plant stamped
 sed -i '1s/^\([^ ]* (\)[^)]*)/\10.0.1+git1795538786.71135ed)/' "$P/stamped/debian/changelog"
-if check "$P/stamped" | grep -q 'debian/changelog says 0.0.1,'; then
+if [ "${OPENMIXER_DOTGITHUB:-}" = none ] || check "$P/stamped" | grep -q 'debian/changelog names 0.0.1,'; then
 	rm -rf "$P/stamped"
 else
 	echo "NOT A RESULT: a drifted version under a +git stamp was accepted"; exit 2
@@ -141,7 +140,13 @@ out=$(check "$P/bad")
 if [ $? -eq 0 ]; then
 	echo "NOT A RESULT: the planted drifted tree was accepted"; exit 2
 fi
+plant macro
+sed -i 's/^#define LIBREAC_VERSION_PATCH .*/#define LIBREAC_VERSION_PATCH 999/' "$P/macro/include/reac/reac.h"
+if [ "${OPENMIXER_DOTGITHUB:-}" != none ] && check "$P/macro" >/dev/null; then
+	echo "NOT A RESULT: a tree with one version macro of reac.h left behind was not refused"; exit 2
+fi
 for arm in 1 2 3 4 5 6 7 8; do
+	[ "$arm" = 1 ] && [ "${OPENMIXER_DOTGITHUB:-}" = none ] && continue
 	echo "$out" | grep -q "ARM $arm" || { echo "NOT A RESULT: the planted tree did not trip ARM $arm"; exit 2; }
 done
 
