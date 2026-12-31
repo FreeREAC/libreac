@@ -77,7 +77,7 @@
 #define TC_STATS_LEN  40
 
 #define READS_MAX     3
-#define DUMP_RECVS    64   /* contract: transport/src/reac_etf_qdisc.c:61 */
+#define DUMP_RECVS    64   /* contract: transport/src/reac_etf_qdisc.c:63 */
 #define KIND_CAP_MAX  21
 
 /* ---- the replies the input spells --------------------------------------------------- */
@@ -376,10 +376,10 @@ static void check_socket(const struct nl_kernel *k)
 {
 	/* Every socket the reader opens it closes, before it returns, and it sends, polls,
 	 * reads and closes only that socket.
-	 * contract: include/reac/transport/reac_etf_qdisc.h:81-82 (one RTM_GETQDISC dump)
-	 * mutant: transport/src/reac_etf_qdisc.c:107 `close(fd);` -> ``
+	 * contract: include/reac/transport/reac_etf_qdisc.h:110-111 (one RTM_GETQDISC dump)
+	 * mutant: transport/src/reac_etf_qdisc.c:109 `close(fd);` -> ``
 	 * input: two-etf-qdiscs
-	 * mutant: transport/src/reac_etf_qdisc.c:55 `close(fd);` -> ``
+	 * mutant: transport/src/reac_etf_qdisc.c:57 `close(fd);` -> ``
 	 * input: send-fails */
 	if (k->open || k->opened != k->closed || k->misuse)
 		abort();
@@ -389,12 +389,12 @@ static void check_request(const struct nl_kernel *k, int sent_before)
 {
 	/* A read sends exactly one request, and it is a dump of every qdisc (RTM_GETQDISC,
 	 * NLM_F_REQUEST | NLM_F_DUMP), a header and an empty tcmsg.
-	 * contract: include/reac/transport/reac_etf_qdisc.h:81-82, linux/rtnetlink.h
-	 * mutant: transport/src/reac_etf_qdisc.c:50 `NLM_F_REQUEST | NLM_F_DUMP` -> `NLM_F_REQUEST`
+	 * contract: include/reac/transport/reac_etf_qdisc.h:110-111, linux/rtnetlink.h
+	 * mutant: transport/src/reac_etf_qdisc.c:52 `NLM_F_REQUEST | NLM_F_DUMP` -> `NLM_F_REQUEST`
 	 * input: two-etf-qdiscs
-	 * mutant: transport/src/reac_etf_qdisc.c:51 `= 1;` -> `= 2;`
+	 * mutant: transport/src/reac_etf_qdisc.c:53 `= 1;` -> `= 2;`
 	 * input: two-etf-qdiscs
-	 * mutant: transport/src/reac_etf_qdisc.c:53 `< 0) {` -> `< 0 || send(fd, &req, req.nh.nlmsg_len, 0) < 0) {`
+	 * mutant: transport/src/reac_etf_qdisc.c:55 `< 0) {` -> `< 0 || send(fd, &req, req.nh.nlmsg_len, 0) < 0) {`
 	 * input: two-etf-qdiscs */
 	if (k->n_sent != sent_before + 1 ||
 	    !request_is(k->sent[sent_before], k->sent_len[sent_before]))
@@ -408,24 +408,24 @@ static void check_sums(int rc, const struct reac_etf_qdisc_stats *out,
 	 * etf qdiscs of the device: its TCA_STATS2 basic and queue blocks when it has one,
 	 * else its TCA_STATS; another device's qdiscs, another kind and a kind that is not
 	 * NUL-terminated count nothing, and nothing after the DONE is read.
-	 * contract: include/reac/transport/reac_etf_qdisc.h:81-100
-	 * mutant: transport/src/reac_etf_qdisc.c:99 `tcm->tcm_ifindex == ifindex` -> `1`
+	 * contract: include/reac/transport/reac_etf_qdisc.h:110-129
+	 * mutant: transport/src/reac_etf_qdisc.c:101 `tcm->tcm_ifindex == ifindex` -> `1`
 	 * input: other-device
-	 * mutant: transport/src/reac_etf_qdisc.c:213 `strcmp(k, "etf") != 0` -> `strncmp(k, "etf", 2) != 0`
+	 * mutant: transport/src/reac_etf_qdisc.c:215 `strcmp(k, "etf") != 0` -> `strncmp(k, "etf", 2) != 0`
 	 * input: other-kinds
-	 * mutant: transport/src/reac_etf_qdisc.c:122 `klen && strnlen(k, klen) < klen` -> `klen`
+	 * mutant: transport/src/reac_etf_qdisc.c:124 `klen && strnlen(k, klen) < klen` -> `klen`
 	 * input: other-kinds
-	 * mutant: transport/src/reac_etf_qdisc.c:223 `if (st2)` -> `if (0)`
+	 * mutant: transport/src/reac_etf_qdisc.c:225 `if (st2)` -> `if (0)`
 	 * input: two-etf-qdiscs
-	 * mutant: transport/src/reac_etf_qdisc.c:188 `o->drops      += q.drops;` -> `o->drops      = q.drops;`
+	 * mutant: transport/src/reac_etf_qdisc.c:190 `o->drops      += q.drops;` -> `o->drops      = q.drops;`
 	 * input: two-etf-qdiscs
-	 * mutant: transport/src/reac_etf_qdisc.c:197 `RTA_PAYLOAD(st1) < sizeof(struct tc_stats)` -> `RTA_PAYLOAD(st1) < 20`
+	 * mutant: transport/src/reac_etf_qdisc.c:199 `RTA_PAYLOAD(st1) < sizeof(struct tc_stats)` -> `RTA_PAYLOAD(st1) < 20`
 	 * input: stats1-short
-	 * mutant: transport/src/reac_etf_qdisc.c:203 `o->drops      += s.drops;` -> `o->drops      += s.overlimits;`
+	 * mutant: transport/src/reac_etf_qdisc.c:205 `o->drops      += s.drops;` -> `o->drops      += s.overlimits;`
 	 * input: stats1-only
-	 * mutant: transport/src/reac_etf_qdisc.c:86 `done = 1;` -> ``
+	 * mutant: transport/src/reac_etf_qdisc.c:88 `done = 1;` -> ``
 	 * input: done-then-more
-	 * mutant: transport/src/reac_etf_qdisc.c:85 `rc = 0;` -> ``
+	 * mutant: transport/src/reac_etf_qdisc.c:87 `rc = 0;` -> ``
 	 * input: two-etf-qdiscs */
 	if (rc != 0 || memcmp(out, want, sizeof *out) != 0)
 		abort();
@@ -439,22 +439,22 @@ static void check_failed(int rc, int want, const struct reac_etf_qdisc_stats *ou
 	 * are -ETIMEDOUT, after at most 64 reads; a message whose length runs past what
 	 * was read ends the walk, and so does an unpadded last message: nothing past the
 	 * bytes read is ever walked (the fake kernel plants an error message there).
-	 * contract: include/reac/transport/reac_etf_qdisc.h:95-99
-	 * mutant: transport/src/reac_etf_qdisc.c:91 `? err->error : -EIO` -> `? err->error : 0`
+	 * contract: include/reac/transport/reac_etf_qdisc.h:124-128
+	 * mutant: transport/src/reac_etf_qdisc.c:93 `? err->error : -EIO` -> `? err->error : 0`
 	 * input: error-ack
-	 * mutant: transport/src/reac_etf_qdisc.c:91 `(l >= NLMSG_LENGTH(sizeof *err) && err->error)` -> `(err->error)`
+	 * mutant: transport/src/reac_etf_qdisc.c:93 `(l >= NLMSG_LENGTH(sizeof *err) && err->error)` -> `(err->error)`
 	 * input: error-short
-	 * mutant: transport/src/reac_etf_qdisc.c:67 `rc = -errno;` -> `rc = 0;`
+	 * mutant: transport/src/reac_etf_qdisc.c:69 `rc = -errno;` -> `rc = 0;`
 	 * input: recv-fails
-	 * mutant: transport/src/reac_etf_qdisc.c:41 `return -errno;` -> `return 0;`
+	 * mutant: transport/src/reac_etf_qdisc.c:43 `return -errno;` -> `return 0;`
 	 * input: socket-fails
-	 * mutant: transport/src/reac_etf_qdisc.c:63 `<= 0)` -> `< 0)`
+	 * mutant: transport/src/reac_etf_qdisc.c:65 `<= 0)` -> `< 0)`
 	 * input: replies-end
-	 * mutant: transport/src/reac_etf_qdisc.c:61 `i < 64` -> `i < 65`
+	 * mutant: transport/src/reac_etf_qdisc.c:63 `i < 64` -> `i < 65`
 	 * input: sixty-five-chunks
-	 * mutant: transport/src/reac_etf_qdisc.c:82 `l > len - off` -> `l > len`
+	 * mutant: transport/src/reac_etf_qdisc.c:84 `l > len - off` -> `l > len`
 	 * input: overlong-header
-	 * mutant: transport/src/reac_etf_qdisc.c:79 `off + sizeof(struct nlmsghdr) <= len` -> `len - off >= sizeof(struct nlmsghdr)`
+	 * mutant: transport/src/reac_etf_qdisc.c:81 `off + sizeof(struct nlmsghdr) <= len` -> `len - off >= sizeof(struct nlmsghdr)`
 	 * input: unpadded-last */
 	if (rc == 0 || (want != 1 && rc != want) || !untouched(out))
 		abort();
@@ -464,10 +464,10 @@ static void check_einval(int rc, int opened_before, int opened)
 {
 	/* A NULL out, or an index no device has, is -EINVAL, and nothing is asked of the
 	 * kernel.
-	 * contract: include/reac/transport/reac_etf_qdisc.h:98-99
-	 * mutant: transport/src/reac_etf_qdisc.c:231 `ifindex <= 0` -> `ifindex < 0`
+	 * contract: include/reac/transport/reac_etf_qdisc.h:127-128
+	 * mutant: transport/src/reac_etf_qdisc.c:233 `ifindex <= 0` -> `ifindex < 0`
 	 * input: index-zero
-	 * mutant: transport/src/reac_etf_qdisc.c:232 `-EINVAL` -> `-ENODEV`
+	 * mutant: transport/src/reac_etf_qdisc.c:234 `-EINVAL` -> `-ENODEV`
 	 * input: index-zero */
 	if (rc != -EINVAL || opened != opened_before)
 		abort();
@@ -485,19 +485,19 @@ static void check_state(enum reac_etf_qdisc_state got, const struct expect *x,
 	 * the first root qdisc of the device, truncated to its capacity and NUL-terminated,
 	 * or an empty string. A buffer of no capacity is not written.
 	 * contract: include/reac/transport/reac_etf_qdisc.h:56-71
-	 * mutant: transport/src/reac_etf_qdisc.c:162 `if (!readable)` -> `if (0)`
+	 * mutant: transport/src/reac_etf_qdisc.c:164 `if (!readable)` -> `if (0)`
 	 * input: state-socket-fails
-	 * mutant: transport/src/reac_etf_qdisc.c:74 `*readable = 1;` -> ``
+	 * mutant: transport/src/reac_etf_qdisc.c:76 `*readable = 1;` -> ``
 	 * input: state-present
-	 * mutant: transport/src/reac_etf_qdisc.c:164 `if (w.found_etf)` -> `if (0)`
+	 * mutant: transport/src/reac_etf_qdisc.c:166 `if (w.found_etf)` -> `if (0)`
 	 * input: state-present
-	 * mutant: transport/src/reac_etf_qdisc.c:143 `w->found_etf = 1;` -> ``
+	 * mutant: transport/src/reac_etf_qdisc.c:145 `w->found_etf = 1;` -> ``
 	 * input: state-etf-under-mq
-	 * mutant: transport/src/reac_etf_qdisc.c:145 `tcm->tcm_parent == TC_H_ROOT` -> `1`
+	 * mutant: transport/src/reac_etf_qdisc.c:147 `tcm->tcm_parent == TC_H_ROOT` -> `1`
 	 * input: state-etf-under-mq
-	 * mutant: transport/src/reac_etf_qdisc.c:147 `w->kind[w->cap - 1] = '\0';` -> ``
+	 * mutant: transport/src/reac_etf_qdisc.c:149 `w->kind[w->cap - 1] = '\0';` -> ``
 	 * input: state-kind-cut
-	 * mutant: transport/src/reac_etf_qdisc.c:142 `if (!strcmp(k, "etf"))` -> `if (strcmp(k, "etf"))`
+	 * mutant: transport/src/reac_etf_qdisc.c:144 `if (!strcmp(k, "etf"))` -> `if (strcmp(k, "etf"))`
 	 * input: state-none */
 	if (got != want || (kind && memcmp(kind, x->kind, cap ? cap : 1) != 0))
 		abort();
@@ -508,8 +508,8 @@ static void check_state_einval(enum reac_etf_qdisc_state got, const char *kind, 
 {
 	/* An index no device has is UNREADABLE, the buffer is emptied, and nothing is asked
 	 * of the kernel.
-	 * contract: include/reac/transport/reac_etf_qdisc.h:58-62, :67-71
-	 * mutant: transport/src/reac_etf_qdisc.c:155 `ifindex <= 0` -> `ifindex < 0`
+	 * contract: include/reac/transport/reac_etf_qdisc.h:87-91, :96-100
+	 * mutant: transport/src/reac_etf_qdisc.c:157 `ifindex <= 0` -> `ifindex < 0`
 	 * input: index-zero */
 	if (got != REAC_ETF_QDISC_UNREADABLE || opened != opened_before ||
 	    (kind && cap && kind[0] != '\0'))
