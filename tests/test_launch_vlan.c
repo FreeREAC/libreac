@@ -77,9 +77,17 @@ static long long early_by(int rx, int vlan, int prio)
 	memcpy(CMSG_DATA(h), &at, sizeof at);
 	long long early = -1;
 	struct pollfd p = { .fd = rx, .events = POLLIN };
-	if (sendmsg(s, &m, 0) == (ssize_t)sizeof f && poll(&p, 1, 500) == 1 &&
-	    recv(rx, in, sizeof in, 0) > 0)
-		early = (long long)at - tai();
+	/* Only this frame counts: the kernel sends its own (IPv6) on an interface that comes up. */
+	f[14] = (uint8_t)prio;
+	if (sendmsg(s, &m, 0) == (ssize_t)sizeof f)
+		while (early == -1 && poll(&p, 1, 500) == 1) {
+			ssize_t n = recv(rx, in, sizeof in, 0);
+			long long t = tai();
+			if (n < 0)
+				break;
+			if (n >= 15 && !memcmp(in + 12, f + 12, 3))
+				early = (long long)at - t;
+		}
 	close(s);
 	return early;
 }
