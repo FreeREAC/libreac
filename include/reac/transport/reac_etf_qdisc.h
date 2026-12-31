@@ -55,6 +55,29 @@
  * can still be sent. */
 #define REAC_ETF_QDISC_DELTA_NS  1250000u
 
+/* THE HARDWARE FORM HAS ITS OWN LAUNCH TIME AND ITS OWN DELTA, AND THEY ARE ONE NUMBER.
+ *
+ * Without offload a frame leaves the machine one delta BEFORE its launch time. With offload
+ * the card holds it until the launch time itself. So the launch time of the hardware form is
+ * not the whole lead: it is the lead less REAC_ETF_HW_EARLY_NS, 2200 us after the wake by
+ * default, and never later than that whatever the software delta is.
+ *
+ * Its delta is the same 2200 us. The qdisc then releases a frame as soon as it is handed
+ * down, and it waits in the card. No release timer of the kernel is left in its way, so a
+ * stall of the machine after the hand-down costs nothing until those 2200 us are used up.
+ *
+ * The launch queue of the card has to take one launch offset of frames. Its byte queue limit
+ * (/sys/class/net/<nic>/queues/tx-0/byte_queue_limits/limit_min) starts at 0 and adapts to a
+ * few frames; reac_launch.h says what an installer has to set. */
+#define REAC_ETF_HW_EARLY_NS  300000u
+
+/* The hardware form's launch time after the wake, and its delta, in ns, for a lead of
+ * `lead_us`: (lead - REAC_ETF_HW_EARLY_NS).
+ *
+ * Returns 0 for a lead under 2 x REAC_ETF_HW_EARLY_NS or outside the pacer's bounds: what is
+ * left would be shorter than an ordinary wake, and the software form is the one to use. */
+uint32_t reac_etf_hw_launch_ns(unsigned lead_us);
+
 /* CLOCK_TAI as the qdisc reads it off the wire message. Spelled as the number the
  * golden buffer carries rather than as the <time.h> macro, because this is a
  * PROTOCOL field: a header whose CLOCK_TAI moved would silently change the bytes. */
@@ -155,7 +178,8 @@ int reac_etf_qdisc_install(int ifindex, uint32_t delta_ns);
 
 /* The hardware-launch form on `ifindex`: whatever root is there removed, the mqprio
  * root added, then `etf clockid CLOCK_TAI delta <delta_ns> offload skip_sock_check` on
- * REAC_ETF_QDISC_OFFLOAD_PARENT. `delta_ns` of 0 means REAC_ETF_QDISC_DELTA_NS.
+ * REAC_ETF_QDISC_OFFLOAD_PARENT. `delta_ns` of 0 means the hardware form's own for the
+ * default lead (reac_etf_hw_launch_ns), never the software form's.
  *
  * All or nothing: when the etf half is refused (-EOPNOTSUPP from a device with no
  * launch-time engine, a veth among them), the mqprio root it added is removed again,

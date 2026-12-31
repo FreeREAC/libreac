@@ -1752,7 +1752,7 @@ static void *pacer_loop(void *arg)
 				 * at once, so the wire does not wait for it. */
 				if (renewed || tai - etf_held > (uint64_t)p->period_ns) {
 					reac_etf_grid_rebase(&h->etf_grid,
-					                     tai + REAC_ETF_QDISC_DELTA_NS);
+					                     tai + h->etf_release_ns);
 					etf_fill = h->etf_lead_ns / (uint64_t)p->period_ns + 1;
 				}
 				deadline = h->etf_grid.launch_ns - h->etf_lead_ns;
@@ -2180,12 +2180,21 @@ static enum reac_etf_refusal pacer_arm_etf(struct reac_pacer *p, const char *ifn
 	if (r != REAC_ETF_OK)
 		return r;
 
-	h->etf_lead_ns = lead_us * 1000u;
+	/* WHO LAUNCHES IS READ ONCE, HERE, AND HOLDS UNTIL THE PACER CLOSES. The hardware form
+	 * sends at the launch time and the software form one delta before it, so each has its
+	 * own launch time for the same instant on the wire (reac_etf_qdisc.h). A form that
+	 * cannot be read is timed as the software one: that is late on a card that launches,
+	 * and the other way round would shorten the software queue's margin. */
+	uint32_t hw_ns = reac_etf_qdisc_offloaded(p->ifindex) == 1 ? reac_etf_hw_launch_ns(lead_us) : 0;
+	h->etf_lead_ns = hw_ns ? hw_ns : lead_us * 1000u;
+	h->etf_release_ns = hw_ns ? REAC_ETF_HW_EARLY_NS : REAC_ETF_QDISC_DELTA_NS;
 	h->etf_on = 1;
 	fprintf(stderr, "reac-pacer: backend ETF — SO_TXTIME on CLOCK_TAI (kernel TAI "
-	        "offset %d s), qdisc %s, lead %u us, launch grid exact at %d fps "
+	        "offset %d s), qdisc %s, %s, lead %u us, launch grid exact at %d fps "
 	        "(%u + %u/%u ns per slot)\n",
-	        tai, q == REAC_ETF_QDISC_PRESENT ? "etf" : "unverified", lead_us, p->fps,
+	        tai, q == REAC_ETF_QDISC_PRESENT ? "etf" : "unverified",
+	        hw_ns ? "HARDWARE launch (the card sends at the launch time)" : "software launch",
+	        h->etf_lead_ns / 1000u, p->fps,
 	        (unsigned)(1000000000u / (unsigned)p->fps),
 	        (unsigned)(1000000000u % (unsigned)p->fps), (unsigned)p->fps);
 	return REAC_ETF_OK;

@@ -235,6 +235,13 @@ static void test_hardware_form_is_byte_exact(void)
 		CHECK(buf[n] == 0xa5, "the offload builder wrote past its own length");
 	}
 
+	/* THE HARDWARE FORM'S OWN DELTA. 0 asks for it, and it is the launch offset of the
+	 * default lead: 2200 us, not the software form's 1250. */
+	n = reac_etf_qdisc_offload_msg(buf, sizeof buf, GOLD_HW_IFINDEX, 0, GOLD_HW_SEQ);
+	uint8_t same[512];
+	size_t m = reac_etf_qdisc_offload_msg(same, sizeof same, GOLD_HW_IFINDEX, 2200000u, GOLD_HW_SEQ);
+	CHECK(n && n == m && !memcmp(buf, same, n), "delta 0 is not the hardware form's 2200 us");
+
 	/* the refusals the software builders make, made here too */
 	CHECK(reac_etf_qdisc_mqprio_msg(buf, sizeof GOLD_MQPRIO - 1, GOLD_HW_IFINDEX, 1) == 0,
 	      "a short buffer took the mqprio message");

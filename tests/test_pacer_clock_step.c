@@ -21,7 +21,9 @@
  * F set back by less than a lead. G a live rate change: the launch grid takes the new
  * pace, with the clock left alone and with the queue on hold. H set back while the daemon
  * forbids the way past the queue. I the machine stalls: neither the thread nor the
- * queue's release timer runs. J the thread alone is late, and the queue goes on. */
+ * queue's release timer runs. J the thread alone is late, and the queue goes on.
+ * K the card launches: the wire is the launch time, no later than the software form's was
+ * with a delta of 300 us, and a stall shorter than the launch offset is not heard. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -85,6 +87,9 @@ static struct {
 	unsigned qn;
 	uint64_t last;                 /* the last launch time released */
 	int      bypass;
+	int      hw;                   /* the card launches: it has the frame at once, and sends
+	                                * it at the launch time with the machine stalled or not */
+	int64_t  card_off;             /* the card's own clock: no set of the system one moves it */
 	unsigned refused;
 	uint64_t ahead_max;            /* the longest hand-down before a launch time */
 	uint32_t hold;                 /* reac_pacer_launch_queue_stale at the renewal */
@@ -138,14 +143,15 @@ static void queue_run(uint64_t to)
 		for (unsigned i = 1; i < M.qn; i++)
 			if (M.q[i].launch < M.q[k].launch)
 				k = i;
-		int64_t due = (int64_t)(M.q[k].launch - DELTA) - M.tai_off;
+		int64_t due = M.hw ? (int64_t)M.q[k].launch - M.card_off
+		                   : (int64_t)(M.q[k].launch - DELTA) - M.tai_off;
 		if (due > (int64_t)to)
 			return;
-		uint64_t t = due > (int64_t)M.now ? (uint64_t)due : M.now;
+		uint64_t t = M.hw || due > (int64_t)M.now ? (uint64_t)due : M.now;
 		uint64_t launch = M.q[k].launch;
 		uint16_t counter = M.q[k].counter;
 		M.q[k] = M.q[--M.qn];
-		if (launch < (uint64_t)((int64_t)t + M.tai_off)) {
+		if (!M.hw && launch < (uint64_t)((int64_t)t + M.tai_off)) {
 			M.refused++;             /* it expired while it was queued */
 			continue;
 		}
@@ -291,6 +297,7 @@ ssize_t __wrap_recvmsg(int fd, struct msghdr *m, int fl)
 /* ---- one run ---------------------------------------------------------------- */
 
 static char said[8192];
+static int hardware;                   /* the next runs are on a card that launches */
 
 /* The gaps on the wire are judged from 100 ms on: the first lead is the start-up. */
 static void run(const char *name, const struct action *act, int n_act, uint64_t length)
@@ -311,13 +318,16 @@ static void run(const char *name, const struct action *act, int n_act, uint64_t 
 	p->period_ns = reac_pacer_period_ns(fps);
 	p->slot_period_ns = p->period_ns;
 	p->handle->etf_on = 1;
-	p->handle->etf_lead_ns = LEAD_US * 1000u;
+	p->handle->etf_lead_ns = hardware ? reac_etf_hw_launch_ns(LEAD_US) : LEAD_US * 1000u;
+	p->handle->etf_release_ns = hardware ? REAC_ETF_HW_EARLY_NS : REAC_ETF_QDISC_DELTA_NS;
 	struct reac_console_cfg idle = REAC_CONSOLE_CFG_IDLE;
 	reac_master_init(&p->master, us, &idle, fps);
 
 	memset(&M, 0, sizeof M);
 	M.now = T0;
+	M.hw = hardware;
 	M.tai_off = (int64_t)(1700000000ull * SEC);
+	M.card_off = M.tai_off;
 	M.end = T0 + length;
 	M.act = act;
 	M.n_act = n_act;
@@ -527,6 +537,47 @@ int main(void)
 		CHK(M.refused <= 1, "%u refused", M.refused);
 		CHK(M.dropped > 0, "the slots given up are counted");
 		CHK(M.launched_last > 2900 * MS, "the cadence goes on");
+	}
+
+	hardware = 1;
+	{
+		/* 2200 us from the wake to the wire, and not a frame later: the software form
+		 * with a delta of 300 us was there, and the whole lead would be 300 us more. */
+		run("K the card launches", NULL, 0, 3 * SEC);
+		CHK(M.ahead_max <= 2200000, "a frame was sent %llu ns after its hand-down",
+		    (unsigned long long)M.ahead_max);
+		CHK(M.ahead_max > 2200000 - 2 * SEND_NS, "the launch offset is used: %llu ns",
+		    (unsigned long long)M.ahead_max);
+		CHK(M.refused == 0 && M.gap_max <= PERIOD + 1000, "%u refused, the longest gap is "
+		    "%llu ns", M.refused, (unsigned long long)M.gap_max);
+	}
+	{
+		/* Within the launch offset the card has the frames and the wire does not notice. */
+		static const struct action a[] = { { .at = 1 * SEC + 70000, .stall = 1700000 } };
+		run("K stalled for 1.7 ms", a, 1, 3 * SEC);
+		CHK(M.refused == 0 && M.dropped == 0, "%u refused, %llu given up", M.refused,
+		    (unsigned long long)M.dropped);
+		CHK(M.gap_max <= PERIOD + 1000, "the longest gap is %llu ns",
+		    (unsigned long long)M.gap_max);
+	}
+	{
+		/* The limit: past it the owed slots are given up and counted, by a budget that is
+		 * the launch offset and not the lead (16 slots at 8000 fps, not 19). */
+		static const struct action a[] = { { .at = 1 * SEC + 70000, .stall = 2300000 } };
+		run("K stalled for 2.3 ms", a, 1, 3 * SEC);
+		CHK(M.refused <= 1, "%u refused one by one instead of re-based", M.refused);
+		CHK(M.dropped > 0, "the slots given up are counted");
+		CHK(M.launched_last > 2900 * MS, "the cadence goes on");
+	}
+	{
+		/* The clock set back and right again: launch times resume near now, not one
+		 * software delta away, which would be a longer silence. */
+		static const struct action a[] = { { .at = 1 * SEC, .step = -3 * (int64_t)SEC },
+		                                   { .at = 2 * SEC, .step = 3 * (int64_t)SEC } };
+		run("K set back 3 s and forward", a, 2, 4 * SEC);
+		CHK(M.launched_last > 3900 * MS, "launch times resume");
+		CHK(M.gap_max <= REAC_ETF_HW_EARLY_NS + 2 * PERIOD, "the longest gap is %llu ns",
+		    (unsigned long long)M.gap_max);
 	}
 
 	if (fails) {

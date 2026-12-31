@@ -304,6 +304,26 @@ static void test_lead_bounds(void)
 }
 
 /* ---- the catch-up budget: the lead in whole slots, less one ----------------- */
+/* The hardware form's launch time after the wake: 300 us before the end of the lead, and
+ * no hardware form (0) for a lead that leaves less than an ordinary wake. */
+static void test_hw_launch_offset(void)
+{
+	static const struct { unsigned lead_us; uint32_t want; } row[] = {
+		{ REAC_ETF_LEAD_US_DEFAULT, 2200000 }, { 4000, 3700000 },
+		{ 600, 300000 }, { 599, 0 }, { 300, 0 }, { REAC_ETF_LEAD_US_MIN, 0 }, { 0, 0 },
+		{ REAC_ETF_LEAD_US_MAX, 49700000 }, { REAC_ETF_LEAD_US_MAX + 1, 0 },
+		{ 4294968u, 0 },   /* x 1000 wraps to a small number in 32 bits */
+	};
+	for (size_t i = 0; i < sizeof row / sizeof row[0]; i++) {
+		uint32_t got = reac_etf_hw_launch_ns(row[i].lead_us);
+		CHECK(got == row[i].want, "a lead of %u us launches in hardware after %" PRIu32
+		      " ns, not %" PRIu32, row[i].lead_us, got, row[i].want);
+	}
+	/* The budget follows the launch time: 16 slots of 125 us, where the lead gives 19. */
+	uint32_t slots = reac_etf_catchup_slots(reac_etf_hw_launch_ns(REAC_ETF_LEAD_US_DEFAULT), 8000);
+	CHECK(slots == 16, "the hardware form repays %" PRIu32 " slots at 8000 fps", slots);
+}
+
 static void test_catchup_slots(void)
 {
 	static const struct { unsigned lead_us; int fps; uint32_t want; } row[] = {
@@ -376,6 +396,7 @@ int main(void)
 	test_refusals();
 	test_lead_bounds();
 	test_catchup_slots();
+	test_hw_launch_offset();
 	test_stamp_carries_the_launch_time();
 
 	/* The real TAI offset on THIS machine, printed rather than asserted: a build
