@@ -2,7 +2,7 @@
 # libreac, the Roland REAC protocol library, and libreac-transport, the sockets and threads that
 # carry it, from one source and one version. Two libraries, four binary packages.
 Name:           libreac
-Version:        1.14.0
+Version:        1.14.1
 # THE SONAME OF BOTH LIBRARIES IS 1 (owner ruling 2026-12-03, spec 2026-12-03-soname-1):
 # libreac.so.1 and libreac-transport.so.1, the real files keeping the full version. rpm generates
 # this package's `provides` and every consumer's runtime `requires` from it, so a consumer built
@@ -190,6 +190,12 @@ LIBREAC_SHARED_DIR="$PWD" make test
 %{_libexecdir}/libreac/tests/fake_box
 
 %changelog
+* Thu Dec 31 2026 Pau Aliagas <linuxnow@gmail.com> - 1.14.1-1
+- A stall of the machine of up to 1250 us sends the queued REAC frames late instead of
+  losing them; before, one over 300 us lost them. No latency is added (#155)
+- By default the pacer catches up over the whole lead: 19 slots at 8000 fps
+- reac-pw 1.0.48 is built with these values; an older one keeps its own
+
 * Mon Dec 28 2026 Pau Aliagas <linuxnow@gmail.com> - 1.14.0-1
 - Building and decoding a frame take the size of the caller's buffer. One that is too short
   is refused and nothing is written; before, the frame ran past its end (#90)

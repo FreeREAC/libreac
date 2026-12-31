@@ -280,6 +280,11 @@ int reac_detect_rate_fd(int fd, int window_ms);
  * 24312, every field after rx_identity shifted by 8) and libreac-transport.so.3
  * becomes .so.4. Same rule, one library along.
  *
+ * 1.14.1: A STALL SENDS QUEUED FRAMES LATE (#155). REAC_ETF_QDISC_DELTA_NS is 1250 us and the
+ *        default catch-up budget on the etf backend is the lead in slots, less one. The lead
+ *        stays 2500 us. No symbol and no struct changes; a program that installs the qdisc is
+ *        rebuilt to take the new value.
+ *
  * 1.14.0: THE CALLER SAYS HOW LONG ITS BUFFER IS (#90). reac_downstream_build and reac_decode take
  *        out_cap, the room at `out`: a buffer that is too short, or none, gets -1 and not one
  *        byte is written.
@@ -459,7 +464,7 @@ int reac_detect_rate_fd(int fd, int window_ms);
  * `reac_transport_tunables_set` are ADDED symbols only; LIBREAC_ABI stays 4. */
 #define LIBREAC_VERSION_MAJOR 1
 #define LIBREAC_VERSION_MINOR 14
-#define LIBREAC_VERSION_PATCH 0
+#define LIBREAC_VERSION_PATCH 1
 
 /* THE SONAME OF BOTH LIBRARIES IS 1 (owner ruling 2026-12-03, spec 2026-12-03-soname-1):
  * libreac.so.1 and libreac-transport.so.1, the real files keeping the full version. 1.12.0 made the
