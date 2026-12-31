@@ -7,6 +7,7 @@
 #include <reac/transport/reac_pacer.h>
 #include "reac_handle_priv.h"
 #include "reac_etf.h"          /* the launch-time pacing backend */
+#include "reac_phc.h"          /* is the interface a VLAN */
 #include "reac_etf_hwstamp.h"  /* the hardware launch's instrument of record */
 static void pacer_hw_take(struct msghdr *m, void *ctx);   /* the drain hands it each message */
 #include <reac/transport/reac_rt.h>
@@ -2179,6 +2180,16 @@ static enum reac_etf_refusal pacer_arm_etf(struct reac_pacer *p, const char *ifn
 	r = reac_etf_socket_arm(reac_handle_fd(h), tai, NULL);
 	if (r != REAC_ETF_OK)
 		return r;
+
+	/* A VLAN'S FRAMES KEEP OUT OF THE LAUNCH QUEUE OF THE CARD BELOW. The VLAN's own etf has
+	 * released them at the right moment, and the priority goes down with the frame: at
+	 * REAC_ETF_QDISC_PRIO a card in the hardware form would hold each one again, until its
+	 * launch time. At priority 0 it takes a queue beside that one and leaves at once. The
+	 * card's form is not asked for, so it may come and go while this runs. */
+	char below[16];
+	int prio = 0;
+	if (reac_phc_vlan_on(ifname ? ifname : "", below))
+		(void)setsockopt(reac_handle_fd(h), SOL_SOCKET, SO_PRIORITY, &prio, sizeof prio);
 
 	/* WHO LAUNCHES IS READ ONCE, HERE, AND HOLDS UNTIL THE PACER CLOSES. The hardware form
 	 * sends at the launch time and the software form one delta before it, so each has its

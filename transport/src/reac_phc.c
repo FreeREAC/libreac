@@ -48,24 +48,31 @@ static int phc_offset(int fd, long long *off)
 	return 0;
 }
 
-void reac_phc_read(const char *ifname, struct reac_phc_reading *r)
+int reac_phc_vlan_on(const char *ifname, char below[16])
 {
-	memset(r, 0, sizeof *r);
-	r->index = -1;
-	int s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-	if (s < 0) {
-		r->info_err = errno;
-		return;
-	}
-	/* A VLAN hands the driver's answer of the card below through, so it is asked first:
-	 * it would pass for a card with a clock. */
 	struct vlan_ioctl_args v;
 	memset(&v, 0, sizeof v);
 	v.cmd = GET_VLAN_REALDEV_NAME_CMD;
 	snprintf(v.device1, sizeof v.device1, "%s", ifname);
-	if (ioctl(s, SIOCGIFVLAN, &v) == 0) {
-		snprintf(r->vlan_on, sizeof r->vlan_on, "%.15s", v.u.device2);
+	int s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	int yes = s >= 0 && ioctl(s, SIOCGIFVLAN, &v) == 0;
+	snprintf(below, 16, "%.15s", yes ? v.u.device2 : "");
+	if (s >= 0)
 		close(s);
+	return yes;
+}
+
+void reac_phc_read(const char *ifname, struct reac_phc_reading *r)
+{
+	memset(r, 0, sizeof *r);
+	r->index = -1;
+	/* A VLAN hands the driver's answer of the card below through, so it is asked first:
+	 * it would pass for a card with a clock. */
+	if (reac_phc_vlan_on(ifname, r->vlan_on))
+		return;
+	int s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	if (s < 0) {
+		r->info_err = errno;
 		return;
 	}
 	struct ethtool_ts_info ti;

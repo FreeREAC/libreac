@@ -332,7 +332,7 @@ at the launch time. The library chooses this form by itself, and there is no opt
         map 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 queues 1@0 3@1 hw 0
     tc qdisc add dev <nic> parent 100:1 etf clockid CLOCK_TAI delta 1250000 offload skip_sock_check
 
-The pacer's socket carries its own priority (`SO_PRIORITY` 3), which the map sends to traffic
+The socket of a pacer on the card carries its own priority (`SO_PRIORITY` 3), which the map sends to traffic
 class 0: hardware queue 0, the only queue with a launch-time qdisc. Everything else on the NIC
 rides class 1 on queues 1-3. So an unstamped packet never reaches the launch-time queue, which
 removes the `skip_sock_check` hazard above for this form. The library builds both messages over
@@ -364,13 +364,14 @@ starts again. The pacer reads the form once, when it opens.
   adapts to a smooth stream and gets smaller. The frames above it wait in the kernel, and a
   stall of the machine makes those late. The journal line says so when the file has less.
 
-**A VLAN keeps the software form.** It has no launch queue of its own. It does pass down what is
-needed: the frame's priority and its launch time reach an etf queue on the card below
-(`tests/test_launch_vlan.c`, with a software etf). The library does not use that. The form on the
-card belongs to every program that sends through it, and to install it interrupts all of them.
-While the card below has this form for another program, the frames of a VLAN with the software form
-go into its launch queue too, because they carry the same priority. They leave at their own launch
-time, 2500 µs after the wake, which is 1250 µs later than without it.
+**A VLAN keeps the software form.** It has no launch queue of its own, and the form on the card
+below belongs to every program that sends through it: to install or remove it resets the card and
+interrupts its VLANs too. The VLAN's own etf releases each frame
+1250 µs after the wake. The pacer gives these frames priority 0, not 3, so on a card with the
+hardware form they take the queues beside the launch queue and leave at once. A VLAN's frames
+therefore leave at the same moment whatever form the card has, whichever of the two starts first,
+and when either one stops or starts again (`tests/test_launch_vlan.c`, on a veth, with a software
+etf that holds each frame until almost its launch time in place of the card's launch queue).
 
 ### Acceptance: hardware stamps are the instrument of record
 

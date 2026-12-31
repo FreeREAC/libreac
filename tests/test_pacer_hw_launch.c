@@ -26,6 +26,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 
 #include "reac_etf.h"
 #include "reac_handle_priv.h"
@@ -83,6 +84,11 @@ static void open_one(const char *name, int answer, const char *lead, uint32_t wa
 	      name, p->handle->etf_release_ns, want_release);
 	CHECK(p->catchup_max_slots == want_slots, "%s: the budget is %u slots, not %u", name,
 	      (unsigned)p->catchup_max_slots, want_slots);
+	int prio = -1;
+	socklen_t len = sizeof prio;
+	(void)getsockopt(reac_handle_fd(p->handle), SOL_SOCKET, SO_PRIORITY, &prio, &len);
+	CHECK(prio == (int)REAC_ETF_QDISC_PRIO, "%s: on a card the priority is %d, not the launch "
+	      "queue's", name, prio);
 	CHECK(asked == 1, "%s: the kernel was asked %d times at open", name, asked);
 	if (runs) {
 		/* The queue is renamed under it: the running pacer keeps the form it opened with. */

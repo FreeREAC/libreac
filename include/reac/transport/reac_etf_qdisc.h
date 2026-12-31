@@ -104,6 +104,10 @@ uint32_t reac_etf_hw_launch_ns(unsigned lead_us);
  * which the map sends to class 0, and every other priority goes to class 1 on the
  * remaining queues. So the launch-time queue carries only stamped frames.
  *
+ * A pacer on a VLAN carries priority 0. Its frames are timed by the VLAN's own software etf,
+ * and on the card below they go to class 1, past the launch-time queue. So a VLAN's frames
+ * leave at the same moment whatever form the card has, and whichever of the two came first.
+ *
  * Every number here is a PROTOCOL field, read off what iproute2 6.17.0 sends for
  *
  *   tc qdisc add dev X root handle 100: mqprio num_tc 2 \
@@ -111,7 +115,7 @@ uint32_t reac_etf_hw_launch_ns(unsigned lead_us);
  *   tc qdisc add dev X parent 100:1 etf clockid CLOCK_TAI delta 300000 offload skip_sock_check
  *
  * (tests/test_reac_etf_qdisc.c holds both captures byte for byte). */
-#define REAC_ETF_QDISC_PRIO            3u           /* the pacer socket's SO_PRIORITY */
+#define REAC_ETF_QDISC_PRIO            3u           /* the pacer socket's SO_PRIORITY on a card */
 #define REAC_ETF_QDISC_MQPRIO_HANDLE   0x01000000u  /* 100: */
 #define REAC_ETF_QDISC_OFFLOAD_PARENT  0x01000001u  /* 100:1, class 0's queue */
 #define REAC_ETF_QDISC_FLAG_OFFLOAD    0x2u         /* TC_ETF_OFFLOAD_ON */

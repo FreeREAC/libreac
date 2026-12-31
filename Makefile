@@ -581,7 +581,7 @@ test-transport: tests/test_launch_vlan.c tests/test_reac_launch.c tests/test_pac
 	    -o test_reac_launch
 	$(RUN_TEST) ./test_reac_launch
 	$(CC) $(CFLAGS) $(INC) tests/test_launch_vlan.c libreac-transport.a libreac.a -lm -lpthread \
-	    -o test_launch_vlan
+	    -Wl,--wrap=sendmsg -o test_launch_vlan
 	$(RUN_TEST) ./test_launch_vlan
 	# A NON-FINITE PPM ESTIMATE IS NOT PUBLISHED: update_ppm (static: the test compiles reac_rx.c
 	# into itself) must not bump ppm_seq for inf/NaN; and the graph clock's ppm_milli cast

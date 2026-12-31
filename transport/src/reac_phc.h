@@ -27,6 +27,10 @@ struct reac_phc_reading {
 	long long off_ns;        /* the card's clock less CLOCK_TAI */
 };
 
+/* Is `ifname` a VLAN? 1 with the interface below it in `below`, else 0 with "". Any error is a
+ * 0. Needs no privilege. */
+int reac_phc_vlan_on(const char *ifname, char below[16]);
+
 /* Read `ifname` into `r`. Changes nothing on the card, needs no privilege but read access to
  * /dev/ptpN, and always fills `r`. Not for a real-time thread: it asks the driver. */
 void reac_phc_read(const char *ifname, struct reac_phc_reading *r);
