@@ -34,12 +34,26 @@
 #include <stdint.h>
 #include <stddef.h>
 
-/* The qdisc's own `delta`: how far ahead of a launch time the qdisc will accept a
- * packet, and how far ahead of it the kernel hands the packet to the driver. 300 us
- * is the value proven on reac_repacer's rig ports — 80 us was ear-validated on one
- * of them and read "slightly beepy" on another. It is one of the two terms of the
- * pacer's lead (reac_etf.h). */
-#define REAC_ETF_QDISC_DELTA_NS  300000u
+/* The qdisc's own `delta`: how long before a frame's launch time the qdisc releases it,
+ * and so HOW LATE THAT RELEASE MAY RUN BEFORE THE FRAME IS LOST. In the kernel's
+ * net/sched/sch_etf.c the timer is set to (launch - delta), and a queued frame whose
+ * launch time has passed when it runs is dropped and counted in the qdisc's `dropped` and
+ * `overlimits`. A frame handed down nearer than delta is NOT refused: it is released at
+ * once. The qdisc refuses one whose launch time has passed, or is earlier than the last
+ * one released.
+ *
+ * 1250 us, half of the pacer's 2500 us lead (transport/src/reac_etf.h). Delta divides that
+ * lead and does not lengthen it. The release timer may run 1250 us late before a frame is
+ * lost, and the thread may hand down 1250 us late before a frame leaves off the beat. A
+ * stall of the machine holds up both. Measured over two hours on a desktop machine with a
+ * delta of 300 us: about 1 % of the drops fell in 10 s windows whose worst wake passed
+ * 1250 us.
+ *
+ * An application that installs the qdisc compiles this number in, and has to be rebuilt
+ * to get a change made here. It leaves reac_pacer_cfg.catchup_max_slots at 0: the pacer
+ * takes the budget from the lead, and one computed from (lead - delta) gives up slots that
+ * can still be sent. */
+#define REAC_ETF_QDISC_DELTA_NS  1250000u
 
 /* CLOCK_TAI as the qdisc reads it off the wire message. Spelled as the number the
  * golden buffer carries rather than as the <time.h> macro, because this is a

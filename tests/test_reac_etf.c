@@ -36,11 +36,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* reac_pacer.h's REAC_CATCHUP_MAX_DEFAULT_US, restated rather than included: that
- * header pulls in the whole transport surface, which this standalone test does not
- * need. The two must agree; if the soak's worst debt ever
- * moves, both move. */
-#define REAC_CATCHUP_MAX_DEFAULT_US_MIRROR 2000u
+/* The 30-minute soak has 198 windows, and in 97 % of them the pacing thread's worst
+ * oversleep is within this (reac_pacer.h, REAC_CATCHUP_MAX_DEFAULT_US). Restated here, so
+ * that a change of delta in the headers is judged against the measurement and not against
+ * itself. */
+#define COMMON_WAKE_US 1000u
 
 static int fails;
 #define CHECK(cond, ...) do { \
@@ -289,22 +289,50 @@ static void test_lead_bounds(void)
 	CHECK(reac_etf_lead_check(REAC_ETF_LEAD_US_DEFAULT) == REAC_ETF_OK,
 	      "the default lead is outside its own bounds");
 	CHECK(reac_etf_lead_check(REAC_ETF_LEAD_US_MIN - 1) == REAC_ETF_REFUSE_BAD_LEAD,
-	      "a lead under the qdisc's own delta was accepted");
+	      "a lead under the minimum was accepted");
 	CHECK(reac_etf_lead_check(REAC_ETF_LEAD_US_MAX + 1) == REAC_ETF_REFUSE_BAD_LEAD,
 	      "a 50 ms+ lead was accepted");
 	CHECK(reac_etf_lead_check(0) == REAC_ETF_REFUSE_BAD_LEAD, "a zero lead was accepted");
-	/* The default is DERIVED, not chosen: the pacer's measured worst single slot
-	 * debt (2000 us, the 30-minute soak) plus the qdisc delta proven on the
-	 * repacer's rig ports (300 us), rounded up. A change to it is a change to one
-	 * of those two measurements and has to say which. */
-	CHECK(REAC_ETF_LEAD_US_DEFAULT == 2500u,
-	      "the default lead is no longer 2000 us (measured worst debt) + 300 us "
-	      "(proven qdisc delta), rounded up");
-	CHECK(REAC_ETF_LEAD_US_DEFAULT >= REAC_CATCHUP_MAX_DEFAULT_US_MIRROR,
-	      "the lead is shorter than the worst wake tail the pacer has measured");
-	printf("  lead: default %u us = 2000 (measured worst slot debt) + 300 (proven "
-	       "qdisc delta), bounds [%u, %u]\n",
-	       REAC_ETF_LEAD_US_DEFAULT, REAC_ETF_LEAD_US_MIN, REAC_ETF_LEAD_US_MAX);
+	/* Delta is a part of the lead. What it leaves is the thread's: with less than its
+	 * common wake there, the thread's lateness is on the wire again. */
+	CHECK(REAC_ETF_LEAD_US_DEFAULT >= REAC_ETF_QDISC_DELTA_NS / 1000u + COMMON_WAKE_US,
+	      "lead %u us less delta %u ns leaves the thread under %u us",
+	      REAC_ETF_LEAD_US_DEFAULT, REAC_ETF_QDISC_DELTA_NS, COMMON_WAKE_US);
+	printf("  lead: default %u us, of which delta %u us, bounds [%u, %u]\n",
+	       REAC_ETF_LEAD_US_DEFAULT, REAC_ETF_QDISC_DELTA_NS / 1000u,
+	       REAC_ETF_LEAD_US_MIN, REAC_ETF_LEAD_US_MAX);
+}
+
+/* ---- the catch-up budget: the lead in whole slots, less one ----------------- */
+static void test_catchup_slots(void)
+{
+	static const struct { unsigned lead_us; int fps; uint32_t want; } row[] = {
+		{  2500, 3675,   8 }, {  2500, 4000,   9 }, {  2500, 8000,  19 },
+		/* No rate, no slots; and never 0, which means "do not repay". */
+		{  2500,    0,   1 }, {  2500,   -1,   1 },
+		/* Less than a slot, then one, two and three slots at 8000 fps. */
+		{    50, 8000,   1 }, {   125, 8000,   1 }, {   250, 8000,   1 }, {   375, 8000,   2 },
+		{ REAC_ETF_LEAD_US_MAX, 8000, 399 },
+	};
+	for (size_t i = 0; i < sizeof row / sizeof row[0]; i++) {
+		uint32_t got = reac_etf_catchup_slots(row[i].lead_us * 1000u, row[i].fps);
+		CHECK(got == row[i].want, "a lead of %u us at %d fps repays %" PRIu32 " slots, not %"
+		      PRIu32, row[i].lead_us, row[i].fps, got, row[i].want);
+	}
+
+	/* The last slot repaid still has its launch time to come. */
+	static const int rates[] = { 3675, 4000, 8000 };
+	for (size_t r = 0; r < sizeof rates / sizeof rates[0]; r++)
+		for (unsigned us = REAC_ETF_LEAD_US_MIN; us <= REAC_ETF_LEAD_US_MAX; us++) {
+			uint64_t lead = (uint64_t)us * 1000u * (uint64_t)rates[r];   /* in 1/fps ns */
+			if (lead < 2 * 1000000000ull)
+				continue;
+			uint64_t debt = reac_etf_catchup_slots(us * 1000u, rates[r]) * 1000000000ull;
+			CHECK(debt < lead, "the budget of a %u us lead at %d fps is not inside it",
+			      us, rates[r]);
+			if (debt >= lead)
+				break;
+		}
 }
 
 /* ---- 5. the control message carries the launch time, byte for byte -------- */
@@ -347,6 +375,7 @@ int main(void)
 	test_steer_does_not_reset_the_remainder();
 	test_refusals();
 	test_lead_bounds();
+	test_catchup_slots();
 	test_stamp_carries_the_launch_time();
 
 	/* The real TAI offset on THIS machine, printed rather than asserted: a build

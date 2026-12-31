@@ -48,6 +48,7 @@ static int fails;
  * convenient. */
 #define GOLD_IFINDEX 7
 #define GOLD_SEQ     0x6aa10be4u
+#define GOLD_DELTA_NS 300000u   /* the delta tc was given at the capture */
 
 static const uint8_t GOLD_ADD[64] = {
 	/* nlmsghdr: len 64, RTM_NEWQDISC (36), REQUEST|ACK|EXCL|CREATE (0x0605) */
@@ -147,7 +148,7 @@ static void test_add_is_byte_exact(void)
 	uint8_t buf[128];
 	memset(buf, 0xa5, sizeof buf);   /* poison: an unwritten byte must show up */
 	size_t n = reac_etf_qdisc_add_msg(buf, sizeof buf, GOLD_IFINDEX,
-	                                  REAC_ETF_QDISC_DELTA_NS, GOLD_SEQ);
+	                                  GOLD_DELTA_NS, GOLD_SEQ);
 	CHECK(n == sizeof GOLD_ADD, "the add message is %zu bytes, tc sends %zu",
 	      n, sizeof GOLD_ADD);
 	if (n != sizeof GOLD_ADD)
@@ -226,7 +227,7 @@ static void test_hardware_form_is_byte_exact(void)
 
 	memset(buf, 0xa5, sizeof buf);
 	n = reac_etf_qdisc_offload_msg(buf, sizeof buf, GOLD_HW_IFINDEX,
-	                               REAC_ETF_QDISC_DELTA_NS, GOLD_HW_SEQ);
+	                               GOLD_DELTA_NS, GOLD_HW_SEQ);
 	CHECK(n == sizeof GOLD_OFFLOAD, "the offload message is %zu bytes, tc sends %zu",
 	      n, sizeof GOLD_OFFLOAD);
 	if (n == sizeof GOLD_OFFLOAD) {

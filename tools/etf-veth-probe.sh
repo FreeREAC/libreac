@@ -94,9 +94,14 @@ ip -n "$NS" link set veth1 up
 ip -n "$NS" link set lo up
 say "veth0 <-> veth1 up inside $NS"
 
+# The delta is the library's own.
+DELTA=$(sed -n 's/^#define REAC_ETF_QDISC_DELTA_NS  *\([0-9][0-9]*\)u$/\1/p' \
+	"$ROOT/include/reac/transport/reac_etf_qdisc.h")
+[ -n "$DELTA" ] || { echo "no REAC_ETF_QDISC_DELTA_NS in $ROOT/include" >&2; exit 2; }
+
 # sch_etf is a module on most distributions and is not loaded by default.
 if ! ip netns exec "$NS" tc qdisc replace dev veth0 root etf \
-	clockid CLOCK_TAI delta 300000 skip_sock_check 2>/tmp/etfprobe.err; then
+	clockid CLOCK_TAI delta "$DELTA" skip_sock_check 2>/tmp/etfprobe.err; then
 	echo "REFUSED: the ETF qdisc could not be attached to a veth in this namespace."
 	echo "  $(cat /tmp/etfprobe.err)"
 	if ! modinfo sch_etf >/dev/null 2>&1; then

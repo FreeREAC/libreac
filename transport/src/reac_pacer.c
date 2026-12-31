@@ -1315,17 +1315,22 @@ void reac_pacer_headamp_start(struct reac_pacer *p, const struct reac_headamp_ba
 /* ---- live rate re-establish (2026-08-26-reac-runtime-config) --------- */
 
 /* Resolve a reac_pacer_cfg.catchup_max_slots RAW value into the slot budget
- * for a given fps — the exact ternary reac_pacer_open has always applied, kept
- * as a helper so a live rate change (reac_pacer_apply_rate) can re-resolve it
- * for the NEW fps instead of leaving the OLD fps's slot count standing (a
- * rate-derived budget is meant to track the rate; see REAC_CATCHUP_MAX_DEFAULT_US).
- * cfg_val 0 = the rate-derived default, negative = off, positive = an
- * explicit sweep count that is left exactly as given (it was never
- * rate-derived, so a rate change must not rescale it). */
-static uint32_t resolve_catchup_slots(int cfg_val, int fps)
+ * for the pacer's backend and fps. reac_pacer_open asks once the backend is known,
+ * and a live rate change (reac_pacer_apply_rate) asks again for the NEW fps, because
+ * a default budget is a time and its slot count follows the rate (see
+ * REAC_CATCHUP_MAX_DEFAULT_US). cfg_val 0 = the backend's default, negative = off,
+ * positive = an explicit sweep count that is left exactly as given: a rate change
+ * must not rescale it.
+ *
+ * On ETF the default is the lead: a slot that is late by less still has its launch time
+ * to come, and a re-base would throw it away (reac_etf_catchup_slots). */
+static uint32_t resolve_catchup_slots(const struct reac_pacer *p)
 {
+	int cfg_val = p->catchup_max_slots_cfg;
+	if (cfg_val == 0 && p->handle && p->handle->etf_on)
+		return reac_etf_catchup_slots(p->handle->etf_lead_ns, p->fps);
 	if (cfg_val == 0)
-		return reac_catchup_default_slots(fps);
+		return reac_catchup_default_slots(p->fps);
 	if (cfg_val < 0)
 		return 0u;
 	return (uint32_t)cfg_val;
@@ -1362,7 +1367,7 @@ int reac_pacer_apply_rate(struct reac_pacer *p, int hz)
 	/* The catch-up budget bounds a DURATION, not a slot count (see
 	 * REAC_CATCHUP_MAX_DEFAULT_US) — re-resolve it for the new fps the same
 	 * way reac_pacer_open resolved it for the opening one. */
-	p->catchup_max_slots = resolve_catchup_slots(p->catchup_max_slots_cfg, fps);
+	p->catchup_max_slots = resolve_catchup_slots(p);
 
 	/* RE-ESTABLISH: re-run the same init reac_pacer_open used to bring the FSM
 	 * up the first time, at the new fps. This is what makes the change an
@@ -1718,6 +1723,7 @@ static void *pacer_loop(void *arg)
 		uint64_t base = reac_etf_tai_ns() + h->etf_lead_ns + (uint64_t)p->period_ns;
 		reac_etf_grid_init(&h->etf_grid, p->fps, base);
 		deadline = h->etf_grid.launch_ns - h->etf_lead_ns;
+		p->catchup_max_slots = resolve_catchup_slots(p);
 	} else {
 		deadline = mono_ns() + (uint64_t)p->period_ns;
 	}
@@ -2198,16 +2204,7 @@ int reac_pacer_open(struct reac_pacer *p, const struct reac_pacer_cfg *cfg)
 	p->cpu  = cfg->cpu;
 	p->fps  = cfg->fps > 0 ? cfg->fps : 8000;
 	p->period_ns = reac_pacer_period_ns(cfg->fps);
-	/* 0 (a zero-initialised cfg) means "the default", not "off" — a daemon that
-	 * owns the clock must not lose slots because a caller forgot a field. -1 is
-	 * how a caller says off, and it restores the historical re-base exactly.
-	 * The default is derived from the RATE, because the budget bounds a duration
-	 * and not a slot count; see REAC_CATCHUP_MAX_DEFAULT_US. */
 	p->catchup_max_slots_cfg = cfg->catchup_max_slots;
-	p->catchup_max_slots = resolve_catchup_slots(cfg->catchup_max_slots, cfg->fps);
-	fprintf(stderr, "reac-pacer: slot-debt catch-up %s (%u slots = %.0f us at %d fps)\n",
-	        p->catchup_max_slots ? "ON" : "OFF", p->catchup_max_slots,
-	        (double)p->catchup_max_slots * (double)p->period_ns / 1e3, cfg->fps);
 	p->prev_state = REAC_M_IDLE;
 	atomic_store_explicit(&p->fsm_state, REAC_M_IDLE, memory_order_relaxed);
 
@@ -2427,6 +2424,14 @@ int reac_pacer_open(struct reac_pacer *p, const struct reac_pacer_cfg *cfg)
 			        "thread's wake (REACPW_PACER=etf hands it to the kernel)\n");
 		}
 	}
+	/* 0 (a zero-initialised cfg) means "the default", not "off" — a daemon that
+	 * owns the clock must not lose slots because a caller forgot a field. -1 is
+	 * how a caller says off, and it restores the historical re-base exactly.
+	 * The default depends on the backend, so it is resolved here, below the choice. */
+	p->catchup_max_slots = resolve_catchup_slots(p);
+	fprintf(stderr, "reac-pacer: slot-debt catch-up %s (%u slots = %.0f us at %d fps)\n",
+	        p->catchup_max_slots ? "ON" : "OFF", p->catchup_max_slots,
+	        (double)p->catchup_max_slots * (double)p->period_ns / 1e3, cfg->fps);
 	return 0;
 }
 

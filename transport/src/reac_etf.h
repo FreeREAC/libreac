@@ -145,22 +145,23 @@ void reac_etf_grid_rebase(struct reac_etf_grid *g, uint64_t now_ns);
  *
  * WHAT IT MUST COVER, and where each number comes from:
  *
- *   the thread's worst wake tail   2000 us   MEASURED, this pacer, 30-minute soak:
- *                                            p50 250, p90 500, p95 750, worst 2000
+ *   the qdisc's own `delta`        1250 us   REAC_ETF_QDISC_DELTA_NS: the frame leaves
+ *                                            the queue that long before its launch time,
+ *                                            and may be released that late before it is
+ *                                            lost
+ *   the thread, on the beat        1250 us   the rest. This pacer's 30-minute soak: p50
+ *                                            250, p90 500, p95 750, worst 2000
  *                                            (reac_pacer.h, REAC_CATCHUP_MAX_DEFAULT_US)
- *   the qdisc's own `delta`         300 us   the etf qdisc refuses a packet whose
- *                                            launch time is nearer than `delta`.
- *                                            300 us is the value proven on the
- *                                            repacer's rig ports; 80 us was
- *                                            ear-validated on one of them and read
- *                                            "slightly beepy" on another
- *                                            (REAC-RIG-PARKED-STATE.md).
  *                                            ------
- *   default                        2500 us   round up over the sum.
+ *   default                        2500 us
  *
- * A lead shorter than the worst tail is a lead the thread will miss; a longer one
- * only adds latency, and a lead is buffered audio, so it has to stay far inside the
- * TX ring's ~250 ms cap.
+ * A LATER HAND-DOWN IS LATE, NOT LOST. Between (lead - delta) and the whole lead the
+ * qdisc releases the frame the moment it gets it, so the wire shows the gap and then the
+ * owed frames. Past the whole lead the launch time is over and the qdisc refuses. So the
+ * catch-up budget on this backend is the lead and not (lead - delta); see
+ * reac_etf_catchup_slots below.
+ *
+ * A longer lead only adds latency: it is buffered audio.
  *
  * reac_repacer's own default is 4 ms (`--etf-lead-ms`, reac_repacer.c:144). NO
  * MEASUREMENT justifies that number anywhere in that tree — it is a round margin
@@ -171,9 +172,19 @@ void reac_etf_grid_rebase(struct reac_etf_grid *g, uint64_t now_ns);
  *
  * Knob: REACPW_PACER_LEAD_US, resolved through reac_conf's layers. */
 #define REAC_ETF_LEAD_US_DEFAULT  2500u
-#define REAC_ETF_LEAD_US_MIN        50u   /* below a typical qdisc delta: refused */
+#define REAC_ETF_LEAD_US_MIN        50u   /* a shorter one is a typing error, not a lead */
 #define REAC_ETF_LEAD_US_MAX     50000u   /* 50 ms of launch-time buffering is already
                                            * more than the TX ring's ~250 ms cap wants */
+
+/* How many overslept slots the pacer may repay on the launch grid: those whose launch
+ * time is still to come when they are handed down, which is the lead in whole slots. One
+ * is left out for the hand-down itself, which takes part of a slot. Never 0: that means
+ * "do not repay", which only a caller may ask for. */
+static inline uint32_t reac_etf_catchup_slots(uint32_t lead_ns, int fps)
+{
+	uint64_t n = fps > 0 ? (uint64_t)lead_ns * (uint64_t)fps / 1000000000ull : 0;
+	return n > 2 ? (uint32_t)(n - 1) : 1u;
+}
 
 /* Validate a lead in microseconds. REAC_ETF_REFUSE_BAD_LEAD outside the bounds. */
 enum reac_etf_refusal reac_etf_lead_check(unsigned lead_us);

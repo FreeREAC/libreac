@@ -273,9 +273,9 @@ struct reac_pacer_cfg {
 	int clock_follow;
 	/* SLOT-DEBT CATCH-UP (workstream CLK, 2026-08-23). How many overslept slots the
 	 * pacer will repay by staying on its original deadline grid instead of
-	 * re-basing the phase to `now`. 0 = the rate-derived default
-	 * (reac_catchup_default_slots — a zero-initialised cfg gets the default,
-	 * never "off"); -1 restores the historical behaviour, re-base always and lose
+	 * re-basing the phase to `now`. 0 = the backend's default, never "off": on
+	 * the thread backend it comes from the rate (reac_catchup_default_slots),
+	 * on ETF it is the lead in slots, less one. -1 = re-base always and lose
 	 * the overslept slots for good; >0 is an explicit slot count, which is
 	 * RATE-DEPENDENT and exists for sweeps. Set from REACPW_CATCHUP_MAX_SLOTS;
 	 * see docs/ENV-KNOBS.md. */
@@ -935,8 +935,8 @@ const char *reac_pacer_backend_refusal(const struct reac_pacer *p);
  * back the queue takes nothing until the clock has caught up. The pacer then sends past
  * the queue and times its own frames, and goes back to launch times by itself.
  *
- * THE OLD FRAMES ARE NOT HARMLESS. The frames of one lead (20 at 8000 fps and the default
- * lead) stay in the queue, and leave when their launch times come round again: once, in
+ * THE OLD FRAMES ARE NOT HARMLESS. A frame is in the queue for the lead less the qdisc's
+ * delta, so about 10 of them at 8000 fps and the default lead stay there, and leave when their launch times come round again: once, in
  * the cadence, with the counter, the audio and the control block they were given before
  * the clock was set. A head-amp record among them puts its old value back on the box, and
  * the newer value is not sent again, because the master asserts a value once. What a
