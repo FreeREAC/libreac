@@ -29,6 +29,7 @@ enum form { NONE, SOFT, HARD, OTHER };
 #define DEVS 80
 static enum form dev[DEVS];           /* what each interface carries */
 static uint32_t dev_delta[DEVS];
+static char armed[DEVS];              /* asked for launch times once: it has a row in the table */
 static int gone;                      /* this ifindex has disappeared */
 static int hw_rc, sw_rc, rm_rc;       /* what the kernel answers */
 static int hw_silent, sw_silent;      /* it takes the request and nothing comes of it */
@@ -164,6 +165,7 @@ static int arm(struct reac_launch *q, const char *nic, int etf, int *lines)
 	hear();
 	int rc = reac_launch_arm(q, nic, etf);
 	int n = heard();
+	armed[atoi(nic + 3)] |= etf != 0;
 	if (lines)
 		*lines = n;
 	return rc;
@@ -409,13 +411,21 @@ static void test_queue_floor(void)
 static void test_full_and_release_all(void)
 {
 	kernel_reset();
-	int hard = 0, last_rc = 0;
+	int rows = 0, hard = 0, last_rc = 0;
+	for (int i = 0; i < DEVS; i++)
+		rows += armed[i];
 	for (int i = 30; i < 62; i++) {
 		struct reac_launch q = { 0 };
 		char n[16];
 		snprintf(n, sizeof n, "nic%d", i);
 		last_rc = arm(&q, n, 1, NULL);
 		hard += q.hardware;
+		/* Stop at the first one: past the end of the table nothing after it can be judged. */
+		CHECK(q.hardware == (rows < 32), "%s, with %d interfaces before it: hardware %d", n, rows,
+		      q.hardware);
+		if (q.hardware != (rows < 32))
+			return;
+		rows++;
 	}
 	CHECK(last_rc == 0 && hard > 0 && hard < 32 && dev[61] == SOFT, "past 32, software (%d hard)", hard);
 	SAYS("32 interfaces");
@@ -449,6 +459,7 @@ static void test_full_and_release_all(void)
 
 int main(void)
 {
+	setvbuf(stdout, NULL, _IOLBF, 0);   /* a crash does not take the FAIL lines with it */
 	test_verdict();
 	test_hardware();
 	test_software();
