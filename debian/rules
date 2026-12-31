@@ -55,7 +55,7 @@ override_dh_auto_install:
 # libreac's own suite, against the objects built above (the Makefile finds them up to date);
 # tests/conformance-soname.sh reads the SONAME of the shared objects built above with readelf.
 override_dh_auto_test:
-	LIBREAC_SHARED_DIR=$(CURDIR) $(MAKE) test
+	LIBREAC_SHARED_DIR=$(CURDIR) $(MAKE) OPENMIXER_DOTGITHUB=none test
 
 override_dh_auto_clean:
 	dh_auto_clean

@@ -26,8 +26,14 @@ jobs:
           command -v java || { sudo apt-get update -q && sudo apt-get install -y -q default-jre-headless; }
           sudo python3 -m pip install -q --break-system-packages kaitaistruct==0.11
           tools/ci-grammar-parser.sh ../reac-protocol
+      - name: The shared checks, whose version-sites check tests/conformance-packaging.sh reads
+        uses: actions/checkout@v4
+        with:
+          repository: Open-Mixer/.github
+          ref: openmixer-v1
+          path: dotgithub
       - name: Build + unit tests, with the facts drift gate
-        run: make test SANITIZE=1 REAC_REQUIRE_FACTS_GATE=1
+        run: make test SANITIZE=1 REAC_REQUIRE_FACTS_GATE=1 OPENMIXER_DOTGITHUB="$PWD/dotgithub"
       - name: The grammar was asked
         run: "! grep -x tests/python-binding.sh build/skipped.txt"
       # The transport suite. Its namespace/veth test
@@ -63,6 +69,12 @@ jobs:
             sudo modprobe -a $mods
           fi
           lsmod | grep -E '^(veth|dummy|8021q|sch_etf) '
+      - name: The shared checks, whose version-sites check tests/conformance-packaging.sh reads
+        uses: actions/checkout@v4
+        with:
+          repository: Open-Mixer/.github
+          ref: openmixer-v1
+          path: dotgithub
       - name: Build + unit tests, then the transport tests, in fedora:${{ matrix.fedora }}
         run: |
           docker run --rm --privileged -v "$GITHUB_WORKSPACE:/w" -w /w fedora:${{ matrix.fedora }} bash -euxo pipefail -c '
@@ -70,7 +82,7 @@ jobs:
               gcc make python3 git iproute iproute-tc util-linux procps-ng libcap findutils diffutils gawk sed grep coreutils
             git config --global --add safe.directory "*"
             echo "fedora $(rpm -E %fedora), gcc $(gcc -dumpfullversion)"
-            make test
+            make test OPENMIXER_DOTGITHUB=/w/dotgithub
             make test-transport
             # This job is here for the namespace tests: one that skipped did not run. The three allowed ones need
             # what this job has not: the ops checkout, the shared objects the tests-package job builds, and the

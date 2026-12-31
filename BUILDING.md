@@ -16,6 +16,14 @@ make test-transport
 use (the refusal enums, the drivable-rate masks, the role answers) is declared in
 `include/reac/reac_cfg.h`, and no `reac-pw` header is needed.
 
+`make test` also needs a checkout of the shared CI repository, named by `OPENMIXER_DOTGITHUB`
+(`tests/conformance-packaging.sh` reads the version sites through it):
+
+```
+git clone -b openmixer-v1 https://github.com/Open-Mixer/.github ../dotgithub
+export OPENMIXER_DOTGITHUB=$PWD/../dotgithub
+```
+
 `make test` and `make test-transport` are exactly what CI runs (`.github/workflows/ci.yml`).
 Every test runs through `tests/run-test.sh`, which gives it a timeout; a test that exits 77
 proved this machine cannot host it (a network-namespace test without `unshare`) and is
@@ -71,7 +79,7 @@ libraries is 1 (`LIBREAC_SOVERSION`; `libreac.so.1`, `libreac-transport.so.1`) a
 with a release (spec 2026-12-03-soname-1); the real files keep the full version, and the
 Debian library packages are named after the soname (`libreac1`, `libreac-transport1`, with their
 `.install` files under `debian/`). A consumer floors the release it needs by version.
-`tests/conformance-packaging.sh` (part of `make test`) refuses a spec or `debian/` that disagrees,
+`tests/conformance-packaging.sh` (part of `make test`) refuses a spec or `debian/` that disagrees (the version sites are on `version-sites.txt`),
 and `tests/conformance-soname.sh` reads the SONAME of the objects a package build ships.
 
 ### Releasing

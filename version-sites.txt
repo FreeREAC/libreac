@@ -1,0 +1,6 @@
+# Every site that writes this repository's version, one per line; the shared version-sites check of Open-Mixer/.github
+# says the format. tests/conformance-packaging.sh ARM 1 reads the list, and a version raise moves every site on it.
+# LIBREAC_VERSION is not listed: reac.h makes it from the three numbers.
+packaging/libreac.spec	^Version:[ \t]*([0-9]+\.[0-9]+\.[0-9]+)[ \t]*$
+debian/changelog	^libreac \(([0-9]+\.[0-9]+\.[0-9]+)([~+]git[^)]*)?\) .*$
+include/reac/reac.h	^#define LIBREAC_VERSION_MAJOR[ \t]+([0-9]+)$	^#define LIBREAC_VERSION_MINOR[ \t]+([0-9]+)$	^#define LIBREAC_VERSION_PATCH[ \t]+([0-9]+)$
