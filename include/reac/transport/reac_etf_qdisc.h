@@ -59,23 +59,29 @@
  *
  * Without offload a frame leaves the machine one delta BEFORE its launch time. With offload
  * the card holds it until the launch time itself. So the launch time of the hardware form is
- * not the whole lead: it is the lead less REAC_ETF_HW_EARLY_NS, 2200 us after the wake by
- * default, and never later than that whatever the software delta is.
+ * the lead less the SOFTWARE delta: a frame is on the wire at the same moment after the wake
+ * in both forms, 1250 us by default. It is computed from REAC_ETF_QDISC_DELTA_NS and is not a
+ * number of its own.
  *
- * Its delta is the same 2200 us. The qdisc then releases a frame as soon as it is handed
+ * Its delta is that whole launch time. The qdisc then releases a frame as soon as it is handed
  * down, and it waits in the card. No release timer of the kernel is left in its way, so a
- * stall of the machine after the hand-down costs nothing until those 2200 us are used up.
+ * stall of the machine after the hand-down is not heard while it is shorter than that, about
+ * 1250 us. A longer one is. To cover more, frames would have to leave later.
  *
  * The launch queue of the card has to take one launch offset of frames. Its byte queue limit
  * (/sys/class/net/<nic>/queues/tx-0/byte_queue_limits/limit_min) starts at 0 and adapts to a
  * few frames; reac_launch.h says what an installer has to set. */
-#define REAC_ETF_HW_EARLY_NS  300000u
+
+/* The least time before its launch that a frame is handed to the card: more than an ordinary
+ * wake is late (p50 250 us). A shorter launch time is not used, and a launch grid that starts
+ * again on an empty queue starts this far ahead. It does not set when a frame leaves. */
+#define REAC_ETF_HW_ROOM_NS  300000u
 
 /* The hardware form's launch time after the wake, and its delta, in ns, for a lead of
- * `lead_us`: (lead - REAC_ETF_HW_EARLY_NS).
+ * `lead_us`: (lead - REAC_ETF_QDISC_DELTA_NS), which is when the software form sends.
  *
- * Returns 0 for a lead under 2 x REAC_ETF_HW_EARLY_NS or outside the pacer's bounds: what is
- * left would be shorter than an ordinary wake, and the software form is the one to use. */
+ * Returns 0 when that is under REAC_ETF_HW_ROOM_NS, or the lead is outside the pacer's bounds:
+ * the software form is the one to use. */
 uint32_t reac_etf_hw_launch_ns(unsigned lead_us);
 
 /* CLOCK_TAI as the qdisc reads it off the wire message. Spelled as the number the

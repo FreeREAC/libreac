@@ -29,7 +29,7 @@
  *   - align the card's clock to CLOCK_TAI before this runs, and from then on only slew it. To
  *     step the clock of a card with launch-time offload can hang the card;
  *   - keep the launch queue able to hold one launch offset of frames: at the default lead at
- *     least 30000 bytes in /sys/class/net/<nic>/queues/tx-0/byte_queue_limits/limit_min.
+ *     least 18000 bytes in /sys/class/net/<nic>/queues/tx-0/byte_queue_limits/limit_min.
  *     Below that the frames of a stall wait in the kernel, not in the card. The line above says so when it is less.
  *
  * WHO: one thread, the one that opens and closes pacers, never the pacer's own. Each call

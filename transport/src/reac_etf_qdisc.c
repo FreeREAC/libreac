@@ -366,9 +366,10 @@ size_t reac_etf_qdisc_mqprio_msg(void *buf, size_t cap, int ifindex, uint32_t se
 
 uint32_t reac_etf_hw_launch_ns(unsigned lead_us)
 {
-	if (lead_us > REAC_ETF_LEAD_US_MAX || lead_us * 1000u < 2u * REAC_ETF_HW_EARLY_NS)
+	if (lead_us > REAC_ETF_LEAD_US_MAX ||
+	    lead_us * 1000u < REAC_ETF_QDISC_DELTA_NS + REAC_ETF_HW_ROOM_NS)
 		return 0;
-	return lead_us * 1000u - REAC_ETF_HW_EARLY_NS;
+	return lead_us * 1000u - REAC_ETF_QDISC_DELTA_NS;
 }
 
 size_t reac_etf_qdisc_offload_msg(void *buf, size_t cap, int ifindex,

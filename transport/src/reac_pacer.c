@@ -2187,7 +2187,7 @@ static enum reac_etf_refusal pacer_arm_etf(struct reac_pacer *p, const char *ifn
 	 * and the other way round would shorten the software queue's margin. */
 	uint32_t hw_ns = reac_etf_qdisc_offloaded(p->ifindex) == 1 ? reac_etf_hw_launch_ns(lead_us) : 0;
 	h->etf_lead_ns = hw_ns ? hw_ns : lead_us * 1000u;
-	h->etf_release_ns = hw_ns ? REAC_ETF_HW_EARLY_NS : REAC_ETF_QDISC_DELTA_NS;
+	h->etf_release_ns = hw_ns ? REAC_ETF_HW_ROOM_NS : REAC_ETF_QDISC_DELTA_NS;
 	h->etf_on = 1;
 	fprintf(stderr, "reac-pacer: backend ETF — SO_TXTIME on CLOCK_TAI (kernel TAI "
 	        "offset %d s), qdisc %s, %s, lead %u us, launch grid exact at %d fps "

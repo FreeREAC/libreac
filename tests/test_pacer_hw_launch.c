@@ -8,7 +8,7 @@
  * a veth in a namespace of its own, with the kernel's two answers about the queue replaced
  * at link time, because no virtual device has a launch engine.
  *
- *   HARDWARE     2200 us from the wake to the launch time, and a budget of 16 slots
+ *   HARDWARE     1250 us from the wake to the launch time, and a budget of 9 slots
  *   SOFTWARE     the whole lead, 2500 us, and 19 slots, as it was
  *   UNREADABLE   timed as software: an unknown form does not shorten the margin
  *   SHORT LEAD   a lead with no room for the hardware form is taken whole
@@ -99,15 +99,15 @@ static void open_one(const char *name, int answer, const char *lead, uint32_t wa
 
 static int measure(void)
 {
-	open_one("HARDWARE", 1, "2500", 2200000, REAC_ETF_HW_EARLY_NS, 16, 1);
+	open_one("HARDWARE", 1, "2500", 1250000, REAC_ETF_HW_ROOM_NS, 9, 1);
 	open_one("SOFTWARE", 0, "2500", 2500000, REAC_ETF_QDISC_DELTA_NS, 19, 1);
 	open_one("UNREADABLE", -EIO, "2500", 2500000, REAC_ETF_QDISC_DELTA_NS, 19, 0);
-	open_one("SHORT LEAD", 1, "500", 500000, REAC_ETF_QDISC_DELTA_NS, 3, 0);
+	open_one("SHORT LEAD", 1, "1549", 1549000, REAC_ETF_QDISC_DELTA_NS, 11, 0);
 	if (fails) {
 		printf("test_pacer_hw_launch: %d FAILED\n", fails);
 		return 1;
 	}
-	printf("OK: the pacer launches 2200 us after its wake where the card launches, and one whole "
+	printf("OK: the pacer launches 1250 us after its wake where the card launches, and one whole "
 	       "lead after it where the kernel does\n");
 	return 0;
 }

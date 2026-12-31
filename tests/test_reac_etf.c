@@ -309,9 +309,9 @@ static void test_lead_bounds(void)
 static void test_hw_launch_offset(void)
 {
 	static const struct { unsigned lead_us; uint32_t want; } row[] = {
-		{ REAC_ETF_LEAD_US_DEFAULT, 2200000 }, { 4000, 3700000 },
-		{ 600, 300000 }, { 599, 0 }, { 300, 0 }, { REAC_ETF_LEAD_US_MIN, 0 }, { 0, 0 },
-		{ REAC_ETF_LEAD_US_MAX, 49700000 }, { REAC_ETF_LEAD_US_MAX + 1, 0 },
+		{ REAC_ETF_LEAD_US_DEFAULT, 1250000 }, { 4000, 2750000 },
+		{ 1550, 300000 }, { 1549, 0 }, { 1250, 0 }, { 1249, 0 }, { REAC_ETF_LEAD_US_MIN, 0 }, { 0, 0 },
+		{ REAC_ETF_LEAD_US_MAX, 48750000 }, { REAC_ETF_LEAD_US_MAX + 1, 0 },
 		{ 4294968u, 0 },   /* x 1000 wraps to a small number in 32 bits */
 	};
 	for (size_t i = 0; i < sizeof row / sizeof row[0]; i++) {
@@ -319,9 +319,9 @@ static void test_hw_launch_offset(void)
 		CHECK(got == row[i].want, "a lead of %u us launches in hardware after %" PRIu32
 		      " ns, not %" PRIu32, row[i].lead_us, got, row[i].want);
 	}
-	/* The budget follows the launch time: 16 slots of 125 us, where the lead gives 19. */
+	/* The budget follows the launch time: 9 slots of 125 us, where the lead gives 19. */
 	uint32_t slots = reac_etf_catchup_slots(reac_etf_hw_launch_ns(REAC_ETF_LEAD_US_DEFAULT), 8000);
-	CHECK(slots == 16, "the hardware form repays %" PRIu32 " slots at 8000 fps", slots);
+	CHECK(slots == 9, "the hardware form repays %" PRIu32 " slots at 8000 fps", slots);
 }
 
 static void test_catchup_slots(void)

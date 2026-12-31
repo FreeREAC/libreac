@@ -32,7 +32,7 @@ struct reac_handle {
 	int                  etf_on;
 	uint32_t             etf_lead_ns;    /* how far ahead of launch we submit */
 	uint32_t             etf_release_ns; /* the nearest launch time a new grid starts at:
-	                                      * the software delta, or REAC_ETF_HW_EARLY_NS
+	                                      * the software delta, or REAC_ETF_HW_ROOM_NS
 	                                      * where the card launches */
 	struct reac_etf_grid etf_grid;       /* the exact launch grid */
 	uint64_t             etf_refused;    /* frames the qdisc would not launch */

@@ -211,7 +211,7 @@ static void test_hardware(void)
 	int rc = arm(&q, "nic1", 1, &lines);
 	CHECK(rc == 0 && q.installed && q.hardware && q.ifindex == 1 && n_sw == 0,
 	      "a card that can, launches (rc %d hw %d sw %d)", rc, q.hardware, n_sw);
-	CHECK(dev_delta[1] == 2200000, "delta is the whole launch offset, got %u", dev_delta[1]);
+	CHECK(dev_delta[1] == 1250000, "delta is the whole launch offset, got %u", dev_delta[1]);
 	CHECK(lead_seg && !strcmp(lead_seg, "nic1"), "the lead asked for is this interface's");
 	CHECK(lines == 1, "one line says it, got %d: %s", lines, said);
 	SAYS("HARDWARE launch on nic1");
@@ -258,7 +258,7 @@ static void test_software(void)
 	                      int asked; const char *why; } t[] = {
 		{ "nic2", 0, 0, 5000000, 0, 2500, 0, "off TAI" },
 		{ "nic3", 0, 0, 0, 1, 2500, 0, "VLAN on nic0" },
-		{ "nic4", 0, 0, 0, 0, 599, 0, "599 us has no room" },
+		{ "nic4", 0, 0, 0, 0, 1549, 0, "1549 us has no room" },
 		{ "nic5", -EOPNOTSUPP, 0, 0, 0, 2500, 1, "refused `etf ... offload`" },
 		{ "nic6", 0, 1, 0, 0, 2500, 1, "does not report it on" },
 	};
@@ -388,11 +388,11 @@ static void test_disarm_hardware(void)
 	SAYS("for the thread backend");
 }
 
-/* limit_min against the frames of one launch offset: 20 of 1492 bytes at the default lead. */
+/* limit_min against the frames of one launch offset: 12 of 1492 bytes at the default lead. */
 static void test_queue_floor(void)
 {
 	static const struct { const char *nic, *limit; int told; } t[] = {
-		{ "nic14", "0\n", 1 }, { "nic15", "29839\n", 1 }, { "nic16", "29840\n", 0 }, { "nic17", NULL, 0 },
+		{ "nic14", "0\n", 1 }, { "nic15", "17903\n", 1 }, { "nic16", "17904\n", 0 }, { "nic17", NULL, 0 },
 	};
 	for (size_t i = 0; i < sizeof t / sizeof *t; i++) {
 		struct reac_launch q = { 0 };
@@ -400,7 +400,7 @@ static void test_queue_floor(void)
 		kernel_reset();
 		limit_min = t[i].limit;
 		(void)arm(&q, t[i].nic, 1, &lines);
-		CHECK(q.hardware && lines == 1 && !!strstr(said, "should be 29840") == t[i].told,
+		CHECK(q.hardware && lines == 1 && !!strstr(said, "should be 17904") == t[i].told,
 		      "limit_min %s: %s", t[i].limit ? t[i].limit : "absent", said);
 	}
 }
