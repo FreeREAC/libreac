@@ -55,7 +55,7 @@ static long long tai(void)
  * time it came out at the far end, in ns, or -1 when nothing came. */
 static long long early_by(int rx, int vlan, int prio)
 {
-	int s = socket(AF_PACKET, SOCK_RAW | SOCK_CLOEXEC, htons(ETYPE));
+	int s = socket(AF_PACKET, SOCK_RAW | SOCK_CLOEXEC, 0);
 	struct sock_txtime st = { .clockid = CLOCK_TAI, .flags = 0 };
 	struct sockaddr_ll to = { .sll_family = AF_PACKET, .sll_protocol = htons(ETYPE),
 	                          .sll_ifindex = vlan };
@@ -124,7 +124,7 @@ static int measure(void)
 	                      "clockid", "CLOCK_TAI", "delta", "1000000", NULL };
 	if (netns_run(mq) != 0 || netns_run(etf) != 0)
 		return netns_skip("`tc` or the kernel cannot put mqprio and etf on a veth");
-	int rx = socket(AF_PACKET, SOCK_RAW | SOCK_CLOEXEC, htons(ETH_P_ALL));
+	int rx = socket(AF_PACKET, SOCK_RAW | SOCK_CLOEXEC, 0);
 	struct sockaddr_ll at = { .sll_family = AF_PACKET, .sll_protocol = htons(ETH_P_ALL),
 	                          .sll_ifindex = (int)if_nametoindex(IF_B) };
 	if (rx < 0 || bind(rx, (struct sockaddr *)&at, sizeof at) != 0)
