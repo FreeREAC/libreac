@@ -480,7 +480,7 @@ transport: libreac-transport.a
 # 802.1Q tag). Absent, the test prints CORPUS ARM NOT RUN rather than passing quietly.
 REAC_TAP_CAPTURE ?=
 
-test-transport: tests/test_reac_launch.c tests/test_pacer_hw_launch.c tests/test_ring_door.c tests/test_slave_audio_in_every_frame.c tests/test_pacer_clock_step.c tests/test_slave_identity_reply.c tests/slave_identity_golden.inc tests/test_frame_ring_init.c tests/test_tap.c tests/test_rx_twin.c tests/test_rx_spoof.c tests/test_peer_binding.c tests/test_headamp_per_box.c tests/test_topo_hears_vlans.c tests/test_etf_qdisc_stats.c tests/test_etf_qdisc_offload.c tests/test_ifscan_physical.c tests/test_rx_ppm_seq.c tests/test_pacer_clock_ppm.c tests/netns_veth.h libreac-transport.a libreac.a
+test-transport: tests/test_launch_vlan.c tests/test_reac_launch.c tests/test_pacer_hw_launch.c tests/test_ring_door.c tests/test_slave_audio_in_every_frame.c tests/test_pacer_clock_step.c tests/test_slave_identity_reply.c tests/slave_identity_golden.inc tests/test_frame_ring_init.c tests/test_tap.c tests/test_rx_twin.c tests/test_rx_spoof.c tests/test_peer_binding.c tests/test_headamp_per_box.c tests/test_topo_hears_vlans.c tests/test_etf_qdisc_stats.c tests/test_etf_qdisc_offload.c tests/test_ifscan_physical.c tests/test_rx_ppm_seq.c tests/test_pacer_clock_ppm.c tests/netns_veth.h libreac-transport.a libreac.a
 	# THE SLAVE ANSWERS THE DESK'S IDENTITY POLL INSIDE THE BOX'S OWN BOUND (W5 on OHRCA).
 	# Replayed from an M-5000 courting our slave and the same desk courting a real S-1608:
 	# every identity RQ1 the box holds an answer for is answered within the real box's
@@ -580,6 +580,9 @@ test-transport: tests/test_reac_launch.c tests/test_pacer_hw_launch.c tests/test
 	    reac_etf_qdisc_state reac_etf_qdisc_remove,-Wl,--wrap=$(f)) \
 	    -o test_reac_launch
 	$(RUN_TEST) ./test_reac_launch
+	$(CC) $(CFLAGS) $(INC) tests/test_launch_vlan.c libreac-transport.a libreac.a -lm -lpthread \
+	    -o test_launch_vlan
+	$(RUN_TEST) ./test_launch_vlan
 	# A NON-FINITE PPM ESTIMATE IS NOT PUBLISHED: update_ppm (static: the test compiles reac_rx.c
 	# into itself) must not bump ppm_seq for inf/NaN; and the graph clock's ppm_milli cast
 	# saturates like update_ppm's. Run with CFLAGS=-fsanitize=undefined,float-cast-overflow to see the cast.
@@ -944,7 +947,7 @@ peer-replay-selftest:
 
 clean:
 	rm -f $(OBJS) $(OBJS:.o=.d) libreac.a test_segment_refusal test_reac test_capture test_braid test_upstream test_encode test_braid_width test_decode test_ports test_grant_width test_headamp_replay test_box_0832 test_ctrl test_link test_facts test_identity test_box_facts test_master_carriers test_master_capture test_wire_invariants test_reac_knock test_reac_tapwait test_reac_etf test_reac_etf_qdisc test_reac_etf_hwstamp test_sniffer_binds_first test_cfg test_boxreg test_box_width test_desk_or_box test_rx_ppm test_hold test_hunt_one_frame test_rate_detect test_clock test_identity_cksum test_code etf_probe topo_bind_probe corpus_check $(WIRE_TOOLS)
-	rm -f $(TRANSPORT_OBJS) $(TRANSPORT_OBJS:.o=.d) libreac-transport.a test_tap test_slave_audio_in_every_frame test_slave_identity_reply test_rx_twin test_rx_spoof test_peer_binding test_headamp_per_box test_topo_hears_vlans test_etf_qdisc_stats test_etf_qdisc_offload test_ifscan_physical test_rx_ppm_seq test_pacer_clock_ppm
+	rm -f $(TRANSPORT_OBJS) $(TRANSPORT_OBJS:.o=.d) libreac-transport.a test_reac_launch test_launch_vlan test_pacer_hw_launch test_tap test_slave_audio_in_every_frame test_slave_identity_reply test_rx_twin test_rx_spoof test_peer_binding test_headamp_per_box test_topo_hears_vlans test_etf_qdisc_stats test_etf_qdisc_offload test_ifscan_physical test_rx_ppm_seq test_pacer_clock_ppm
 	rm -f $(LIB_TEST_BINS) $(ENGINE_TEST_BINS) $(WIRE_PROBES) test_reac_hunt_captures
 	rm -rf $(BUILD_DIR) transport/*.o transport/*.d
 
