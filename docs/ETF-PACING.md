@@ -14,12 +14,11 @@ set of counters; what differs is **who decides the instant a frame leaves the ma
 | the thread sleeps on | `CLOCK_MONOTONIC` | `CLOCK_MONOTONIC` |
 | needs | an etf qdisc, `SO_TXTIME`, a disciplined TAI offset | nothing |
 
-**The daemon installs the qdisc; nobody types a `tc` line on a rig.** The backend and the
-qdisc are one setting, and the app that owns a setting owns its configuration. reac-pw puts
-`etf clockid CLOCK_TAI delta 1250000 skip_sock_check` on the device it binds when the backend
-is `etf`, removes a **leftover** etf root when the backend is `thread`, and takes away what it
-installed on a clean exit. It does that over rtnetlink from C — no `tc` subprocess. The manual
-commands further down are the debugging path, not the operating procedure.
+**The library installs the qdisc; nobody types a `tc` line on a rig, and nobody chooses its form.**
+`reac_launch_arm` lets the card send at the launch time where it can, and the kernel elsewhere (*What
+the library does for you*). It works over rtnetlink from C, with no `tc` subprocess. A program that
+does not call it gets a pacer that finds no etf and says so. The manual commands further down are
+the debugging path, not the operating procedure.
 
 **What happens when the machine cannot run ETF depends on who asked.** With `REACPW_PACER=etf`
 set at any layer, an unmet precondition FAILS the open and names the code: a run that believes
@@ -181,19 +180,34 @@ anywhere in that tree** — it is a round margin over expected scheduler latenes
 from the soak this pacer actually ran, and is spelled in microseconds because a millisecond knob
 cannot express the difference the comparative run is being asked to resolve.
 
+**With hardware launch the same lead is divided in another way.** The card sends at the launch time
+itself, not one `delta` before it. So the pacer stamps each frame 300 µs earlier, and `delta` covers
+the whole way from the wake to that time: the kernel passes the frame to the card at once.
+
+| | software | hardware |
+|---|---|---|
+| launch time, after the wake | 2500 µs | 2200 µs |
+| `delta` | 1250 µs | 2200 µs |
+| the frame leaves, after the wake | 1250 µs | 2200 µs |
+| default catch-up budget at 8000 fps | 19 slots | 16 slots |
+
+The figures are for the default lead; `reac_etf_hw_launch_ns` gives the launch time for another.
+A lead under 600 µs has no room for this form, and gets the software one.
+
 A lead is buffered audio: it is latency, and it must stay far inside the TX ring's ~250 ms cap.
 
-## What the daemon does for you
+## What the library does for you
 
-On every start, for the device it binds:
+`reac_launch_arm` (`reac/transport/reac_launch.h`) makes the device ready before the pacer opens:
 
-| backend | what reac-pw does to the device's root qdisc |
+| backend | what it does to the device |
 |---|---|
-| `etf` (default) | del, then add `etf clockid CLOCK_TAI delta 1250000 skip_sock_check` |
-| `thread` | remove a **leftover** `etf` root, if one is there; leave anything else alone |
+| `etf` (default) | installs the hardware form where the card can do it (*Hardware launch*), else replaces the root qdisc by `etf clockid CLOCK_TAI delta 1250000 skip_sock_check` |
+| `thread` | removes an `etf`, also one that another process left; leaves anything else alone |
 
-and on a clean exit it removes exactly what it installed, verified by a netlink read-back
-before the delete is issued. The two hazards this closes:
+`reac_launch_release` removes the software form at the end of a segment, and
+`reac_launch_release_all` the hardware form at the end of the process. Both look first, and remove
+only an etf. The hazards this closes:
 
 - **The qdisc and the backend are one setting.** With `skip_sock_check`, the etf qdisc drops
   every frame that carries no launch time. A daemon running the thread backend under a
@@ -203,9 +217,8 @@ before the delete is issued. The two hazards this closes:
   specified qdisc"): the discipline supports no change operation, so the install is `del`
   then `add`.
 
-It needs `CAP_NET_ADMIN`, which the reac-pw RPM grants by file capability. Started by hand
-from a shell the daemon has neither that nor `SO_TXTIME`, and the ETF default falls back to
-the thread backend saying `EPERM`.
+It needs `CAP_NET_ADMIN`. A program without it has no `SO_TXTIME` either, and the ETF default falls
+back to the thread backend saying `EPERM`.
 
 `sch_etf` is a module. The kernel autoloads it when the qdisc is requested; a kernel with no
 `sch_etf` at all answers `ENOENT`, and the loud line says `modprobe sch_etf`.
@@ -213,7 +226,7 @@ the thread backend saying `EPERM`.
 ## The `tc` commands — the debugging path
 
 Nothing below is part of normal operation. It is how to look at, or stand in for, what the
-daemon did. `<dev>` is the device the daemon binds (a VLAN sub-interface on a trunk, or the
+library did. `<dev>` is the device the daemon binds (a VLAN sub-interface on a trunk, or the
 physical NIC on a direct link).
 
 ### A NIC with no ETF offload (software ETF)
@@ -248,13 +261,9 @@ rate and its ESTABLISHED state — never by the absence of an error message. `ip
 
 ### A hardware-capable NIC (hardware launch)
 
-Intel **i210 / i225 / i226** (`igc`/`igb`) have ETF hardware offload on their TX queues and a PTP
-hardware clock. There `etf` is attached per TX queue under an `mq` root, and `offload` moves the
-launch into the NIC:
-
-    sudo tc qdisc replace dev <nic> root handle 100 mq
-    sudo tc qdisc replace dev <nic> parent 100:1 etf clockid CLOCK_TAI delta 1250000 offload
-    tc qdisc show dev <nic> | grep etf
+Intel **i210 / i225 / i226** (`igc`/`igb`) have ETF hardware offload on a TX queue and a PTP
+hardware clock. The commands are in *Hardware launch*. Do not type them while sound runs: they
+reset an i225/i226, and the link is away for 3 s.
 
 The backend's probe accepts an etf qdisc found **anywhere** on the device, not only at the root, so
 this form passes the precondition unchanged.
@@ -303,41 +312,56 @@ for both arms, one S-4000S-3208 per link, 60 s at 8000 fps, `pace_hist` at 1 µs
 Both NICs are software-only (no PHC), so the etf rows measure the kernel's hrtimer release, not a
 hardware launch. The daemon's own CPU did not rise (1275 vs 1612 process jiffies on the PCI pair).
 
-## Hardware launch (reac-pw#98)
+## Hardware launch
 
-Everything measured above is **software ETF**. On an i225/i226 (`igc`) the launch instant moves
-into the NIC, and the daemon chooses that form itself when the device can take it.
+Everything measured above is **software ETF**. Where the card can, it holds each frame and sends it
+at the launch time. The library chooses this form by itself, and there is no option for it.
 
-**The form.** The qdisc goes on the **physical NIC**, never on a VLAN sub-interface (which has no
-TX queue of its own to offload onto, so a VLAN keeps the software form above):
+**The form.** The qdisc goes on the **physical NIC**:
 
     tc qdisc add dev <nic> root handle 100: mqprio num_tc 2 \
         map 1 1 1 0 1 1 1 1 1 1 1 1 1 1 1 1 queues 1@0 3@1 hw 0
-    tc qdisc add dev <nic> parent 100:1 etf clockid CLOCK_TAI delta <d> offload skip_sock_check
+    tc qdisc add dev <nic> parent 100:1 etf clockid CLOCK_TAI delta 2200000 offload skip_sock_check
 
 The pacer's socket carries its own priority (`SO_PRIORITY` 3), which the map sends to traffic
 class 0: hardware queue 0, the only queue with a launch-time qdisc. Everything else on the NIC
 rides class 1 on queues 1-3. So an unstamped packet never reaches the launch-time queue, which
-removes the `skip_sock_check` hazard above for this form. The daemon builds both messages over
+removes the `skip_sock_check` hazard above for this form. The library builds both messages over
 rtnetlink, byte for byte as iproute2 does, and never runs `tc`.
 
-**When the daemon chooses it.** All three must hold, each checked rather than assumed:
+**When it is chosen.** All of this must hold, asked in this order:
 
-1. `ETHTOOL_GET_TS_INFO` on the TX device reports a PHC (`phc_index >= 0`);
-2. the device accepts `etf ... offload` on queue 0 under the mqprio parent. A device that cannot
-   do it answers `-EOPNOTSUPP` ("Specified device does not support ETF offload": a veth does
-   exactly this);
-3. the PHC is aligned to `CLOCK_TAI` by the `phc2sys` that reac-pw's packaging owns (one PHC
-   owner: where `ptp4l` runs for AES67 on the same NIC, ptp4l owns the PHC and phc2sys only
-   aligns the system clock to it, never the reverse).
+1. the device is a card, not a VLAN;
+2. `ETHTOOL_GET_TS_INFO` reports a PHC (`phc_index >= 0`) and hardware transmit stamps;
+3. the PHC is within 1 ms of `CLOCK_TAI`;
+4. the lead has room (*The lead*);
+5. the kernel takes `etf ... offload`, and its answer to a new question says that it is on.
 
-Otherwise the daemon installs the software form, as today, and says once in the journal which
-condition failed. The health line names the backend in use: hardware launch time, software ETF
-or wake (the thread).
+Otherwise it is the software form. One line in the journal says which form runs and why, and
+`reac_launch_name` reads the present one from the kernel for a health line.
 
-**`delta` and the lead are re-measured** for this form. Both present values come from a thread's
-wake tail, for the thread and for a software qdisc's timer, and neither term means the same thing once the NIC owns the
-instant.
+**The choice is made once,** at the first start on that device, and holds while the process lives.
+To add or remove this form resets an i225/i226. So it stays on the card between two starts of a
+segment, and a card whose clock is right only later keeps the software form until the process
+starts again. The pacer reads the form once, when it opens.
+
+**What the installation has to do.** The library does none of this:
+
+- *Align the PHC to `CLOCK_TAI` before the program starts, and after that only slew it.* `phc2sys`
+  does it, or `ptp4l` where it owns the PHC. To step the PHC of an i226 with launch-time offload on
+  can hang the card.
+- *Give the launch queue room for one launch offset of frames*: at least 30000 bytes at the default
+  lead in `/sys/class/net/<nic>/queues/tx-0/byte_queue_limits/limit_min`. The kernel's own limit
+  adapts to a smooth stream and gets smaller. The frames above it wait in the kernel, and a
+  stall of the machine makes those late. The journal line says so when the file has less.
+
+**A VLAN keeps the software form.** It has no launch queue of its own. It does pass down what is
+needed: the frame's priority and its launch time reach an etf queue on the card below
+(`tests/test_launch_vlan.c`, with a software etf). The library does not use that. The form on the
+card belongs to every program that sends through it, and to install it interrupts all of them.
+While the card below has this form for another program, the frames of a VLAN with the software form
+go into its launch queue too, because they carry the same priority. They leave at their own launch
+time, 2500 µs after the wake.
 
 ### Acceptance: hardware stamps are the instrument of record
 
@@ -373,9 +397,12 @@ across arms**:
 - **The daemon-installed qdisc is proven on a veth in a private namespace**
   (`tests/etf-qdisc-owned.sh` in reac-pw) and by the byte-exact builder test; the pacing arms in
   the table above were measured with the qdisc put there by hand.
-- **Software ETF only, so far.** The NICs in the table have no PTP hardware clock and no ETF
-  offload, so every figure there is about the kernel's hrtimer release. The hardware arm's figures
-  are recorded under *Hardware launch* once measured.
+- **The tables are software ETF.** Their NICs have no PTP hardware clock and no ETF offload, so
+  every figure there is about the kernel's hrtimer release.
+- **Hardware launch at 2200 µs, with the launch queue's limit raised, has not been measured on a
+  card.** The tests run the choice against a played kernel, and the pacer against a played answer.
+- **When the system clock is set under hardware launch**, the PHC and `CLOCK_TAI` are apart until
+  the PHC follows. What the card does with the frames in between has not been measured.
 - **`skip_sock_check`'s effect on the segment's other transmitters is unverified**, as above.
 - **No veth arm of `tools/etf-veth-probe.sh` has run.** It submits a burst with launch times and
   requires it to ARRIVE as a grid, with an unstamped burst as its control; it needs iproute2 and
